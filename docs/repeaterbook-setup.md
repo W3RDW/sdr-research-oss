@@ -59,6 +59,7 @@ so it survives restarts and applies to startup, scheduled and manual syncs.
 |---|---|
 | HTTP 401 / 403, or a body with `"ok": false` (e.g. `ua_banned`, auth, scope) | Whole batch stops immediately. **All** further syncs are blocked until an operator clears the block. |
 | HTTP 429 (or 503 with `Retry-After`) | Batch stops. No request before `Retry-After`; without it, backoff starts at 1 h and doubles per consecutive 429 (max 7 days, never shorter than `Retry-After`). |
+| Any HTTP 3xx | Never followed, so the token is only sent to the configured endpoint. Batch stops; retried at the next scheduled interval. |
 | Any other HTTP / network / parse error | Batch stops; retried at the next scheduled interval. |
 
 Check state: `GET /api/v1/admin/repeaterbook/status`. While blocked or backing
