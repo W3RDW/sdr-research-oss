@@ -54,6 +54,22 @@ class RepeaterBookError(Exception):
     """Any other HTTP / network / parse failure. Stops the batch."""
 
 
+class _NoRedirect(request.HTTPRedirectHandler):
+    """Refuse every redirect, so a 3xx surfaces as an HTTPError.
+
+    urllib's default handler re-sends the Authorization header to whatever
+    host the Location header names.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# All authenticated RepeaterBook requests must go through this opener, never
+# request.urlopen.
+_opener = request.build_opener(_NoRedirect)
+
+
 def _utcnow() -> datetime:
     return datetime.utcnow()
 # export.php has no proximity search; it filters by FIPS state_id only.
@@ -180,7 +196,7 @@ def _fetch_state(state: str, headers: dict) -> list[dict]:
     url = REPEATERBOOK_URL.format(state_id=fips)
     req = request.Request(url, headers=headers)
     try:
-        with request.urlopen(req, timeout=30) as resp:
+        with _opener.open(req, timeout=30) as resp:
             body = resp.read().decode("utf-8", errors="ignore")
     except error.HTTPError as exc:
         detail, code = _error_body(exc)
@@ -189,6 +205,8 @@ def _fetch_state(state: str, headers: dict) -> list[dict]:
         retry_after = _parse_retry_after(exc.headers.get("Retry-After") if exc.headers else None, _utcnow())
         if exc.code == 429 or (exc.code == 503 and retry_after is not None):
             raise RepeaterBookRateLimited(retry_after, detail) from exc
+        if 300 <= exc.code < 400:
+            raise RepeaterBookError(f"HTTP {exc.code} redirect for {state} refused (not followed)") from exc
         raise RepeaterBookError(f"HTTP {exc.code} for {state}: {detail[:200]}") from exc
     except error.URLError as exc:
         raise RepeaterBookError(f"Fetch failed for {state}: {exc}") from exc

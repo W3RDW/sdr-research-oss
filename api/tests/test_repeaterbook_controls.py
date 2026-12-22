@@ -1,6 +1,6 @@
 """
-Offline tests for RepeaterBook access controls. No network: urllib's urlopen
-is replaced with a fake that records every request and replays canned
+Offline tests for RepeaterBook access controls. No external network: the
+service's urllib opener is replaced with a fake that records every request and replays canned
 responses. Sync state lives in a temp-file SQLite DB; a "restart" is
 simulated by building a fresh session factory against the same file.
 
@@ -10,12 +10,16 @@ Controls under test:
     operator clears the block;
   * HTTP 429 honors Retry-After and the backoff survives repeated triggers
     and restarts;
-  * any other HTTP error aborts the batch instead of moving to the next state.
+  * any other HTTP error aborts the batch instead of moving to the next state;
+  * redirects are never followed, so the token only reaches the configured
+    endpoint (tested with the real opener against loopback servers).
 """
 
 import io
 import json
+import threading
 from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib import error
 
 import pytest
@@ -35,7 +39,7 @@ OK_BODY = {
 
 
 class FakeNet:
-    """Stands in for urllib.request.urlopen."""
+    """Stands in for repeater._opener.open."""
 
     def __init__(self):
         self.requests = []
@@ -79,7 +83,7 @@ def env(tmp_path, monkeypatch):
     boot()
     net = FakeNet()
     clock = {"now": T0}
-    monkeypatch.setattr(repeater.request, "urlopen", net)
+    monkeypatch.setattr(repeater._opener, "open", net)
     monkeypatch.setattr(repeater, "_utcnow", lambda: clock["now"])
     monkeypatch.setattr(repeater.settings, "repeaterbook_enabled", True)
     monkeypatch.setattr(repeater.settings, "repeaterbook_states", STATES)
@@ -259,10 +263,10 @@ def test_attempt_recorded_before_request(env):
         raise KeyboardInterrupt
 
     env.net.responses = [OK_BODY]
-    repeater.request.urlopen = boom
+    repeater._opener.open = boom
     with pytest.raises(KeyboardInterrupt):
         repeater.sync_repeaters("startup")
-    repeater.request.urlopen = env.net
+    repeater._opener.open = env.net
     env.restart()
     assert repeater.sync_repeaters("startup")["status"] == "skipped"
 
@@ -294,6 +298,61 @@ def test_manual_endpoint_refuses_while_blocked(env):
     resp = client.post("/api/v1/admin/repeaterbook/clear-block", json={"confirm": "yes"})
     assert resp.status_code == 400
     assert len(env.net.requests) == 1
+
+
+# --- redirects ---------------------------------------------------------------
+
+@pytest.fixture
+def loopback():
+    """Start real HTTP servers; each records (path, Authorization) per hit."""
+    servers = []
+
+    def start(status, body=b"", location=None):
+        hits = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append((self.path, self.headers.get("Authorization")))
+                self.send_response(status)
+                if location:
+                    self.send_header("Location", location)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return f"http://127.0.0.1:{server.server_port}", hits
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_redirect_is_not_followed_and_stops_batch(env, loopback, monkeypatch, code):
+    # Drop the fake so the real opener handles the response.
+    monkeypatch.delattr(repeater._opener, "open")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.setenv("REPEATERBOOK_API_KEY", "app_test")
+    target, target_hits = loopback(200, json.dumps(OK_BODY).encode())
+    origin, origin_hits = loopback(code, location=f"{target}/elsewhere")
+    monkeypatch.setattr(repeater, "REPEATERBOOK_URL", origin + "/export?state_id={state_id}")
+
+    result = repeater.sync_repeaters("startup")
+
+    assert target_hits == [], "redirect target must never be contacted"
+    assert origin_hits == [("/export?state_id=39", "Bearer app_test")], "must not continue to IN / KY"
+    assert result["status"] == "error"
+    assert f"HTTP {code} redirect" in result["reason"]
+    # Not retried until the next scheduled interval.
+    assert repeater.sync_repeaters("scheduled")["status"] == "skipped"
+    assert len(origin_hits) == 1
 
 
 # --- request shape and parsing -----------------------------------------------
