@@ -966,6 +966,11 @@ def _touch_heartbeat():
 # Time budget per index_directory call — prevents one mode from starving others
 _INDEX_TIME_BUDGET_SEC = float(os.getenv("INDEX_TIME_BUDGET_SEC", "30"))
 
+# Filenames carry the time a recording *opened*, but the .wav only appears once
+# it closes. Allow for the longest recording (MAX_REC_SEC, 120 s by default)
+# plus margin; the mtime check still decides what is actually new.
+_FILENAME_OPEN_SLACK_SEC = float(os.getenv("INDEX_FILENAME_SLACK_SECONDS", "300"))
+
 def recording_source(wav_file, directory_name, frequency_hz):
     """Prefer capture provenance; infer only for older files without a sidecar."""
     try:
@@ -1019,7 +1024,7 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
             if len(parts) >= 2:
                 try:
                     file_epoch = int(parts[-1])
-                    if file_epoch < scan_since_ts:
+                    if file_epoch < scan_since_ts - _FILENAME_OPEN_SLACK_SEC:
                         continue
                 except ValueError:
                     pass

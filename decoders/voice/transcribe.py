@@ -87,6 +87,24 @@ def is_aprs_frequency_hz(freq_hz):
     return any(lo <= freq_hz <= hi for (lo, hi) in APRS_BANDS_HZ)
 
 
+def list_dir(directory, attempts=3, delay_sec=0.5):
+    """List a directory, riding out transient network-share errors.
+
+    An unreadable directory yields no names for this pass instead of killing
+    the decoder; the main loop scans again shortly.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            return os.listdir(directory)
+        except FileNotFoundError:
+            return []
+        except OSError as exc:
+            print(f"Listing {directory} failed ({attempt}/{attempts}): {exc}", flush=True)
+            if attempt < attempts:
+                time.sleep(delay_sec)
+    return []
+
+
 # Only scan files from the last N seconds to avoid NFS stalls on 30k+ file dirs.
 _SCAN_WINDOW_SEC = int(os.getenv("SCAN_WINDOW_SEC", "7200"))  # 2 hours
 
@@ -95,20 +113,13 @@ def iter_wav_candidates():
     candidates = []
     now = time.time()
     cutoff_ts = now - _SCAN_WINDOW_SEC
-    retry_names = set()
-    try:
-        retry_names = {
-            f[:-len(RETRY_SUFFIX)]
-            for f in os.listdir(TEXT_DIR)
-            if f.endswith(RETRY_SUFFIX)
-        }
-    except FileNotFoundError:
-        pass
+    retry_names = {
+        f[:-len(RETRY_SUFFIX)]
+        for f in list_dir(TEXT_DIR)
+        if f.endswith(RETRY_SUFFIX)
+    }
     for audio_dir in AUDIO_DIRS:
-        try:
-            wav_names = [f for f in os.listdir(audio_dir) if f.endswith(".wav")]
-        except FileNotFoundError:
-            continue
+        wav_names = [f for f in list_dir(audio_dir) if f.endswith(".wav")]
         for fname in wav_names:
             is_retry = fname in retry_names
             # Use the embedded timestamp in the filename ({freq}_{epoch}.wav)
