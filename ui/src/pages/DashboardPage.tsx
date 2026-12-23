@@ -28,7 +28,7 @@ import {
   RecordingEvent,
   buildEventStreamUrl,
 } from "../api/client";
-import { formatTime } from "../utils/time";
+import { formatDateTime } from "../utils/time";
 import {
   FREQUENCY_GROUP_ORDER,
   getFrequencyGroupLabel,
@@ -167,7 +167,7 @@ function BandStatusCard({
       <div className="text-xs text-gray-500">{statusText}</div>
       {lastSeen != null && (
         <div className="text-xs text-gray-500 mt-1">
-          Last signal: {relativeTime(lastSeen)}
+          Last seen: {relativeTime(lastSeen)}
         </div>
       )}
       <div className="text-[10px] text-gray-600 mt-1 uppercase tracking-wider">{band}</div>
@@ -331,7 +331,7 @@ function LiveActivityFeed({ recordings, isLoading, connected }: { recordings: Re
           </div>
           <div className="shrink-0 text-right">
             <div className="text-[11px] text-gray-400 font-mono">
-              {formatTime(rec.timestamp)}
+              {formatDateTime(rec.timestamp)}
             </div>
             <div className="text-[10px] text-gray-600">
               {formatDuration(rec.duration_seconds)}
