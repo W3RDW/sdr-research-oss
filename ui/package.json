@@ -38,5 +38,10 @@
     "typescript-eslint": "^8.59.1",
     "vite": "^6.4.6",
     "vite-plugin-pwa": "^0.21.1"
+  },
+  "overrides": {
+    "workbox-build": {
+      "glob": "^14.0.9"
+    }
   }
 }
