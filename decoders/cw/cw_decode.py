@@ -7,14 +7,20 @@ Input:  8 kHz magnitude-envelope WAV files written by the unified SDR's CW
 Output: decoded text files in OUT_DIR.
 
 Algorithm:
-  1. Load WAV samples and normalise to [0, 1].
+  1. Median-filter short blocks of WAV magnitudes and normalise to [0, 1].
   2. Threshold at THRESH_FRAC * peak → binary on/off stream.
   3. Collect runs of on/off samples; convert to millisecond durations.
   4. Estimate dit length from distribution of short on-runs.
   5. Decode dits/dahs and char/word gaps using standard 1:3:7 ratios
      with generous tolerance for QSB and variable sending speed.
 """
-import os, wave, struct, time
+import os
+import struct
+import time
+import wave
+from pathlib import Path
+from statistics import median
+from uuid import uuid4
 
 AUDIO_DIR    = "/data/audio/cw"
 OUT_DIR      = "/data/text/cw"
@@ -40,41 +46,47 @@ MORSE_TABLE = {
 }
 
 def load_samples(path):
-    """Return (samples_float, sample_rate)."""
-    with wave.open(path, "rb") as wf:
-        n     = wf.getnframes()
+    """Return a peak-normalised envelope and its effective sample rate."""
+    with wave.open(os.fspath(path), "rb") as wf:
+        n = wf.getnframes()
         nchan = wf.getnchannels()
         sampw = wf.getsampwidth()
-        rate  = wf.getframerate()
-        raw   = wf.readframes(n)
+        rate = wf.getframerate()
+        raw = wf.readframes(n)
 
-    if sampw == 2:
-        vals = list(struct.unpack_from(f"<{n * nchan}h", raw))
-    elif sampw == 4:
-        try:
-            vals = list(struct.unpack_from(f"<{n * nchan}f", raw))
-        except Exception:
-            vals = list(struct.unpack_from(f"<{n * nchan}i", raw))
+    if not n or rate <= 0 or len(raw) != n * nchan * sampw:
+        raise wave.Error("empty or incomplete CW recording")
+
+    # The recorder writes 16-bit PCM. For other PCM depths, only 8-bit
+    # samples are unsigned. Retain the first channel as before.
+    if sampw == 1:
+        vals = [v - 128 for v in raw[::nchan]]
+    elif sampw == 3:
+        vals = [
+            int.from_bytes(raw[i:i + 3], "little", signed=True)
+            for i in range(0, len(raw), 3 * nchan)
+        ]
     else:
-        vals = list(raw)
+        fmt = {2: "h", 4: "i"}[sampw]
+        vals = struct.unpack(f"<{n * nchan}{fmt}", raw)[::nchan]
 
-    if nchan > 1:
-        vals = vals[::nchan]
+    # A single impulse can set the threshold above the entire signal, and
+    # brief dips split dashes. A 2 ms median block is 1/10 of a 60 WPM dit.
+    width = max(1, round(rate / 500))
+    envelope = [
+        median(map(abs, vals[i:i + width]))
+        for i in range(0, len(vals) - width + 1, width)
+    ]
+    peak = max(envelope, default=0)
+    if not peak:
+        return [], rate / width
+    return [v / peak for v in envelope], rate / width
 
-    mx = max(abs(v) for v in vals) if vals else 0
-    if mx == 0:
-        return [], rate
-    # Peak-normalise to [0, 1] — divide by the actual peak value.
-    # Do NOT multiply by a bit-depth scale factor; that would make all
-    # values 1/32768 of what they should be, causing everything to fall
-    # below the threshold and producing zero decoded characters.
-    return [abs(v) / mx for v in vals], rate
-
-def get_runs(samples, threshold):
-    """Return list of (is_on, duration_ms) from 8 kHz samples."""
+def get_runs(samples, threshold, rate=8000):
+    """Return (is_on, duration_ms) runs at the given sample rate."""
     if not samples:
         return []
-    ms_per = 1000.0 / 8000
+    ms_per = 1000.0 / rate
     runs, curr, count = [], samples[0] >= threshold, 1
     for s in samples[1:]:
         on = s >= threshold
@@ -134,10 +146,10 @@ def decode_runs(runs, dit_ms):
     return "".join(chars).strip()
 
 def decode_file(wav_path):
-    samples, _rate = load_samples(wav_path)
+    samples, rate = load_samples(wav_path)
     if not samples:
         return None
-    runs   = get_runs(samples, THRESH_FRAC)
+    runs   = get_runs(samples, THRESH_FRAC, rate)
     dit_ms = estimate_dit_ms(runs)
     if dit_ms is None:
         return None
@@ -145,44 +157,85 @@ def decode_file(wav_path):
     alnum = sum(1 for c in text if c.isalnum())
     return text if alnum >= MIN_CW_CHARS else None
 
+def process_file(wav, out):
+    before = wav.stat()
+    if time.time() - before.st_mtime < MIN_FILE_AGE:
+        return
+    try:
+        cached = out.stat()
+    except FileNotFoundError:
+        pass
+    else:
+        # The API touches a CW WAV to request a fresh decode.
+        if cached.st_size and cached.st_mtime_ns >= before.st_mtime_ns:
+            return
+
+    # Only a completed decode may publish a negative result. Read or write
+    # errors leave the file eligible for the next scan.
+    text = decode_file(wav)
+    result = "[no decodable cw]" if text is None else text
+    tmp = out.with_suffix(f".{uuid4().hex}.tmp")
+    try:
+        tmp.write_text(result + "\n", encoding="utf-8")
+        after = wav.stat()
+        if (
+            not os.path.samestat(before, after)
+            or before.st_size != after.st_size
+            or before.st_mtime_ns != after.st_mtime_ns
+        ):
+            print(f"Recording changed during decode, retrying {wav.name}", flush=True)
+            return
+        os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
+    print(f"Completed CW decode (characters={len(text or '')})", flush=True)
+
+
+_recheck_offset = 0
+
+
+def scan_once():
+    global _recheck_offset
+    out_dir = Path(OUT_DIR)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # List names in bulk. Avoid two network stat calls per historical clip
+    # every poll. Deleted results and new WAVs have priority. A rotating
+    # check also catches WAVs touched in place without removing their text.
+    finished = {name[:-4] for name in os.listdir(out_dir) if name.endswith(".txt")}
+    names = sorted(name[:-4] for name in os.listdir(AUDIO_DIR) if name.endswith(".wav"))
+    cached = [name for name in names if name in finished]
+    if _recheck_offset >= len(cached):
+        _recheck_offset = 0
+    batch = cached[_recheck_offset:_recheck_offset + 64]
+    _recheck_offset += len(batch)
+    for name in [n for n in names if n not in finished] + batch:
+        wav = Path(AUDIO_DIR) / (name + ".wav")
+        try:
+            process_file(wav, out_dir / (name + ".txt"))
+            mark_progress()
+        except Exception as exc:
+            print(f"Retrying {wav.name} next scan: {exc}", flush=True)
+
+
+def mark_progress():
+    """Publish loop progress locally even on quiet bands."""
+    path = os.getenv("WORKER_HEARTBEAT_PATH")
+    if path and time.monotonic() - getattr(mark_progress, "last", -60) >= 10:
+        mark_progress.last = time.monotonic()
+        with open(path, "w") as f:
+            f.write(str(time.time()))
+
+
 def main():
-    os.makedirs(OUT_DIR, exist_ok=True)
     print(f"CW decoder started — watching {AUDIO_DIR}", flush=True)
     while True:
         try:
-            for fname in sorted(os.listdir(AUDIO_DIR)):
-                if not fname.endswith(".wav"):
-                    continue
-                wav  = os.path.join(AUDIO_DIR, fname)
-                out  = os.path.join(OUT_DIR, fname.replace(".wav", ".txt"))
-                if os.path.exists(out):
-                    continue
-                try:
-                    age = time.time() - os.path.getmtime(wav)
-                except OSError:
-                    continue
-                if age < MIN_FILE_AGE:
-                    continue
-                print(f"Decoding {fname} …", flush=True)
-                try:
-                    text = decode_file(wav)
-                except Exception as exc:
-                    print(f"  Error: {exc}", flush=True)
-                    continue
-                if text is None:
-                    print(f"  No decodable CW", flush=True)
-                    text = "[no decodable cw]"
-                else:
-                    print(f"  → {text!r}", flush=True)
-                # Cache failed attempts too, so noise does not get decoded
-                # again every ten seconds for the entire retention window.
-                tmp = out + ".tmp"
-                with open(tmp, "w") as f:
-                    f.write(text + "\n")
-                os.rename(tmp, out)
+            scan_once()
+            mark_progress()
         except Exception as exc:
             print(f"Loop error: {exc}", flush=True)
         time.sleep(SLEEP_SEC)
+
 
 if __name__ == "__main__":
     main()
