@@ -1,82 +1,67 @@
 # SDR watchdog
 
-A small Kubernetes auto-recovery supervisor for the sdr-research stack. It runs
-as a single-replica Deployment in the same namespace as the decoders and, once
-per cycle, polls the API's `/api/v1/admin/radio-status` endpoint and walks a
-per-radio escalation state machine:
+The watchdog runs as a single replica in the capture namespace. It polls
+`/api/v1/admin/sdr-health?band=…` for each capture every minute. It uses only
+responses with the requested band and `source: heartbeat`. Quiet bands can
+go hours without a recording or a decoded spot. Neither gap causes a rollout.
+Older APIs without the heartbeat marker leave automatic recovery inactive.
 
-```
-GREEN  → fresh data within threshold; clear any prior escalation
-YELLOW → just went stale; wait one cycle (transient)
-ORANGE → stale beyond restart threshold; rollout-restart the decoder Deployment
-RED    → still stale after restart; fire a webhook alert and back off
-```
+| Band | Deployment | Minimum sample age for a restart |
+|---|---|---|
+| 2m | `unified-sdr` | 30 min |
+| 70cm | `unified-sdr-70cm` | 60 min |
+| hf-rtl | `unified-sdr-hf-rtl` | 60 min |
 
-Escalation state is persisted in a ConfigMap (`sdr-watchdog-state` by default)
-so that restarting the watchdog itself does not reset the counters. Hardware
-outages (USB device gone, dongle dead, passthrough lost) are treated as
-un-recoverable from software: after a failed restart the radio escalates
-straight to RED so an operator gets paged instead of cycling pods forever.
+These mappings assume one replica per capture, an `app` label equal to the
+Deployment name, and a container of the same name. FT8/WSPR and other
+decoders without a sample heartbeat rely on their own recovery mechanisms.
+The watchdog never scales a workload or restarts the API.
 
-## How it recovers a decoder
+## Recovery checks
 
-A "rollout restart" is performed exactly the way `kubectl rollout restart` does
-it — by patching a `sdr-watchdog/restartedAt` annotation onto the Deployment's
-pod template, which causes Kubernetes to roll the pods. The watchdog only
-patches Deployments whose `spec.replicas > 0`, so decoders that are
-intentionally scaled to zero are skipped.
+1. Two consecutive polls must show the same stale sample timestamp with
+   increasing age above the band's threshold. A missed poll, API restart with
+   missing data, pod fallback, or recording fallback breaks confirmation.
+2. At least one other enabled capture must be present. Every other enabled
+   capture must show advancing samples less than 90 seconds old on both polls.
+   This guards against a shared storage stall. A failure affecting just one
+   capture's storage path can still look like a receiver failure.
+3. The target must have one updated, unavailable replica and one running,
+   unready capture container past startup grace. Paused, deleting and
+   scaled-down Deployments are skipped. Kubernetes handles normal liveness
+   failures, pending pods and container restarts first.
+4. The watchdog reserves one attempt in its state ConfigMap before patching
+   the Deployment template's `sdr-watchdog/restartedAt` annotation. Both
+   writes include the resource version read during the decision. A conflict,
+   timeout or watchdog crash can consume the attempt without a rollout.
+   This prevents uncertain writes from triggering restart loops.
+5. A confirmed stall on the unavailable Deployment after grace produces one
+   alert attempt. Two advancing fresh samples clear the persisted attempt.
+   Missing telemetry cannot clear it. Keep the state ConfigMap across
+   watchdog upgrades and outside any reconciliation that resets its contents.
 
-## Environment variables
+## Configuration
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `WATCHDOG_NAMESPACE` | `sdr-research` | Namespace the watchdog operates in (state ConfigMap + watched Deployments). |
-| `WATCHDOG_API_URL` | `http://sdr-viewer-api.sdr-research.svc.cluster.local:8000/api/v1/admin/radio-status` | API radio-status endpoint to poll. |
-| `WATCHDOG_STATE_CM` | `sdr-watchdog-state` | Name of the ConfigMap used to persist escalation state. |
-| `WATCHDOG_CYCLE_SECONDS` | `60` | Seconds between decision cycles. |
-| `WATCHDOG_RESTART_GRACE_SECONDS` | `600` | Minimum wait after an ORANGE restart before escalating to RED (avoids paging a slow-starting decoder). |
-| `ALERT_WEBHOOK_URL` | _(empty)_ | Webhook to POST critical alerts to. If unset, alerts are logged only. |
-| `WATCHDOG_DRY_RUN` | _(empty)_ | Set to `1`/`true`/`yes` to log intended restarts without actually patching Deployments. |
+| `WATCHDOG_NAMESPACE` | `sdr-research` | Namespace for captures and state. |
+| `WATCHDOG_API_URL` | `http://sdr-viewer-api.sdr-research.svc.cluster.local:8000/api/v1/admin/radio-status` | Existing endpoint URL. The watchdog resolves the sibling `sdr-health` endpoint from it. |
+| `WATCHDOG_STATE_CM` | `sdr-watchdog-state` | ConfigMap created on first use. |
+| `WATCHDOG_CYCLE_SECONDS` | `60` | Delay between polls. Allow for the API health cache (15 seconds). |
+| `WATCHDOG_RESTART_GRACE_SECONDS` | `600` | Minimum container uptime before rollout and wait before escalation. |
+| `ALERT_WEBHOOK_URL` | empty | Optional critical alert webhook. Alerts are also logged. |
+| `WATCHDOG_DRY_RUN` | empty | Set to `1`, `true` or `yes` to log proposed rollouts without cluster writes or webhooks. |
 
-No webhook URL, hostname, or credential is baked into the image — the API URL
-above is only a default and the webhook URL is supplied entirely via env.
+The service account needs namespaced `get` and `patch` on Deployments,
+`list` on pods, and `get`, `create` and `patch` on ConfigMaps. The watchdog
+does not need access to hardware or a shared storage mount.
 
-## Watched radios / Deployments
+## Build and test
 
-The set of radios and the Deployment each one restarts is currently defined in
-the `RADIOS` list near the top of `watchdog.py`. Each entry maps an API source
-name to a Deployment name plus freshness/restart/alert thresholds. The default
-build watches these Deployments:
-
-- `unified-sdr` (source `airspy-2m`)
-- `unified-sdr-70cm` (source `rtl-70cm`)
-- `ft8-wspr-decoder` (source `spots-ft8`)
-
-These Deployment names are hardcoded today; making `RADIOS` configurable (env
-or mounted config) is a reasonable future enhancement.
-
-## RBAC
-
-The watchdog needs a ServiceAccount bound to a namespaced Role with the
-following rules:
-
-- `apps` / `deployments`, `daemonsets`: `get`, `list`, `watch` — read desired
-  replica counts.
-- `apps` / `deployments`: `patch`, `update` — perform the rollout restart.
-- `""` (core) / `pods`: `get`, `list`, `watch` — read pod state for diagnostics.
-- `""` (core) / `configmaps`: `get`, `list`, `watch`, `create`, `patch`,
-  `update` — read and persist the watchdog's own state ConfigMap (it creates
-  the ConfigMap on first run if it does not already exist).
-
-A single namespaced Role + RoleBinding is sufficient; no cluster-wide
-permissions are required.
-
-## Build
+From the repository root, run the synthetic tests with pytest and build
+the image with Docker.
 
 ```sh
-docker build -t sdr-research-watchdog .
+python -m pytest api/tests/test_watchdog_recovery.py
+docker build -t sdr-research-watchdog watchdog
 ```
-
-The image is pure Python (the only dependency is the `kubernetes` client), so
-it builds for both `linux/amd64` and `linux/arm64` with no platform-specific
-caveats.

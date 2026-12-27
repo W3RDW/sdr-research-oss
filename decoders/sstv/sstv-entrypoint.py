@@ -2,26 +2,14 @@
 """SSTV decoder — watches WAV files from one or more capture pipelines and
 decodes SSTV transmissions to PNG images.
 
-Sources:
-  - /data/audio/sstv  — written by ft8-wspr-decoder for HF SSTV captures.
-                        Files here are stable on first sight (atomic copy)
-                        and aren't touched by any other consumer.
-  - /data/audio/voice — written by unified-sdr for VHF/UHF dynamic-slot
-                        captures. The API indexer scans this directory and
-                        deletes WAVs aggressively (no-speech / short-record
-                        cleanup), so the SSTV decoder must snapshot any
-                        candidate file to its private workdir IMMEDIATELY,
-                        before the cleanup pipeline can race ahead.
-
-Frequencies are filtered by SSTV_RANGES + EXTRA_SSTV_RANGES so we don't
-hand FM voice traffic at adjacent frequencies to slowrx-cli.
-
-Output: PNGs in SSTV_OUTPUT_DIR, named sstv_{freq_hz}_{ts_ms}.png.
+The dedicated SSTV inbox can be on either the main or HF volume. The
+legacy voice inbox is shared with the API cleanup job. Take a private
+snapshot before decoding and publish only complete PNGs, named
+sstv_{freq_hz}_{capture_epoch_seconds}.png for the API indexer.
 """
 
 from __future__ import annotations
 
-import glob
 import os
 import re
 import shutil
@@ -31,11 +19,11 @@ import time
 import wave
 from math import gcd
 from pathlib import Path
+from stat import S_ISREG
 
 import numpy as np
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 from scipy.signal import resample_poly
-
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -53,16 +41,14 @@ AUDIO_DIRS = [
 ]
 
 OUTPUT_DIR  = os.getenv("SSTV_OUTPUT_DIR", "/data/images/sstv")
-AUDIO_RATE  = int(os.getenv("AUDIO_RATE",   "48000"))
 POLL_SEC    = int(os.getenv("POLL_INTERVAL_SEC", "5"))
 
-# Per-directory minimum age. Voice files need a stability check because
-# unified-sdr writes them incrementally; sstv files are written by atomic
-# copy and are stable immediately.
+# Unified SDR renames finished .part files. Some other producers still
+# copy in place. Apply the same age rule on a nested HF volume.
 DEFAULT_MIN_AGE = int(os.getenv("MIN_FILE_AGE_SEC", "8"))
 DIR_MIN_AGE: dict[str, int] = {
-    "/data/audio/sstv": int(os.getenv("MIN_FILE_AGE_SEC_SSTV", "1")),
-    "/data/audio/voice": int(os.getenv("MIN_FILE_AGE_SEC_VOICE", str(DEFAULT_MIN_AGE))),
+    "sstv": int(os.getenv("MIN_FILE_AGE_SEC_SSTV", "1")),
+    "voice": int(os.getenv("MIN_FILE_AGE_SEC_VOICE", os.getenv("MIN_FILE_AGE_SEC", "0"))),
 }
 
 # Skip files older than this at scan time. Without a cutoff, every restart
@@ -71,12 +57,16 @@ DIR_MIN_AGE: dict[str, int] = {
 # OOM. 0 disables the cutoff.
 MAX_FILE_AGE_SEC = int(os.getenv("MAX_FILE_AGE_SEC", "172800"))  # 48h
 
-# (low_hz, high_hz, label) — generous ±25 kHz tolerance for VHF/UHF SSTV
-# calling frequencies. HF ranges are added at startup from EXTRA_SSTV_RANGES.
+# Keep the ISS passband clear of the adjacent 145.825 MHz APRS channel.
+# HF WAV producers use exact dial frequencies, independent of mount point.
 SSTV_RANGES: list[tuple[int, int, str]] = [
     (144_475_000, 144_525_000, "2m"),
-    (145_775_000, 145_825_000, "ISS"),
+    (145_790_000, 145_810_000, "ISS"),
     (432_075_000, 432_125_000, "70cm"),
+    (7_171_000, 7_171_000, "40m"),
+    (14_230_000, 14_230_000, "20m"),
+    (21_340_000, 21_340_000, "15m"),
+    (28_680_000, 28_680_000, "10m"),
 ]
 
 # Extra ranges from env: "lo:hi:label,lo:hi:label,..."
@@ -91,9 +81,9 @@ if _extra_raw:
                 pass
 
 
-# Track files we've already processed (path → mtime, so a recompose with the
-# same name but a new mtime is processed again).
-_seen: dict[str, float] = {}
+# Recognize replacement files even when copy2 preserves their mtime.
+_seen: dict[str, tuple[int, int, int]] = {}
+_CAPTURE = re.compile(r"(\d+)_(\d+)(?:_.*)?\.wav", re.IGNORECASE)
 
 # Snapshots dir — sstv-decoder copies candidate WAVs here before processing
 # so it can win the race against the voice cleanup pipeline.
@@ -112,105 +102,81 @@ def classify(freq_hz: int) -> str | None:
 
 
 def bmp_to_png(bmp_path: str, png_path: str) -> None:
-    img = Image.open(bmp_path)
-    img.save(png_path, "PNG")
-
-
-def _wav_sample_rate(path: str) -> int:
-    try:
-        with wave.open(path, "rb") as wf:
-            return wf.getframerate()
-    except Exception:
-        return AUDIO_RATE
+    # Rename on the output volume. The indexer globs *.png while we write.
+    with tempfile.TemporaryDirectory(dir=OUTPUT_DIR) as staging:
+        partial = os.path.join(staging, "result.png")
+        with Image.open(bmp_path) as img:
+            img.save(partial, "PNG")
+        os.replace(partial, png_path)
 
 
 SLOWRX_RATE = 44100
 
 
-def _resample_to(src: str, dst: str, target_rate: int = SLOWRX_RATE) -> None:
-    """Resample src WAV to target_rate and write mono int16 WAV to dst."""
+def _prepare_audio(src: str, dst: str) -> str | None:
+    """Validate producer PCM and provide mono int16 at slowrx's sample rate."""
     with wave.open(src, "rb") as wf:
-        n_ch = wf.getnchannels()
-        src_rate = wf.getframerate()
-        raw = wf.readframes(wf.getnframes())
-    data = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
-    if n_ch > 1:
-        data = data.reshape(-1, n_ch).mean(axis=1)
-    if src_rate != target_rate:
-        g = gcd(src_rate, target_rate)
-        data = resample_poly(data, target_rate // g, src_rate // g)
-    data = np.clip(data, -32768, 32767).astype(np.int16)
+        channels = wf.getnchannels()
+        rate = wf.getframerate()
+        frames = wf.getnframes()
+        if wf.getsampwidth() != 2 or channels not in (1, 2) or rate <= 0:
+            raise ValueError("expected mono/stereo PCM16")
+        raw = wf.readframes(frames)
+        if len(raw) != frames * channels * 2:
+            raise ValueError("truncated PCM data")
+
+    data = np.frombuffer(raw, dtype="<i2")
+    if channels == 2:
+        data = data.reshape(-1, 2).mean(axis=1, dtype=np.float32)
+    # A squelch pop, a long quiet lead-in or a weak signal can all produce
+    # high peak/RMS. Only discard silence/DC here. Let slowrx validate VIS.
+    if not data.size or data.min() == data.max():
+        return None
+    if channels == 1 and rate == SLOWRX_RATE:
+        return src
+    if rate != SLOWRX_RATE:
+        g = gcd(rate, SLOWRX_RATE)
+        data = resample_poly(data.astype(np.float32, copy=False), SLOWRX_RATE // g, rate // g)
     with wave.open(dst, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
-        wf.setframerate(target_rate)
-        wf.writeframes(data.tobytes())
-
-
-def _is_noise(wav_path: str, peak_to_rms_threshold: float = 5.0) -> bool:
-    """Return True if the audio looks like pure noise (no signal present).
-
-    A pure-noise file has a high peak-to-RMS ratio because the peak is set by
-    rare Gaussian excursions; a tone-present file has ratio near sqrt(2)≈1.4.
-    Threshold 5.0 cleanly separates noise (ratio 5-7) from SSB/SSTV (ratio 2-4).
-    """
-    try:
-        with wave.open(wav_path, "rb") as wf:
-            raw = wf.readframes(wf.getnframes())
-        data = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
-        if len(data) == 0:
-            return True
-        rms = float(np.sqrt(np.mean(data ** 2)))
-        peak = float(np.max(np.abs(data)))
-        if rms < 1.0:
-            return True
-        return (peak / rms) > peak_to_rms_threshold
-    except Exception:
-        return False
+        wf.setframerate(SLOWRX_RATE)
+        wf.writeframes(np.clip(data, -32768, 32767).astype("<i2").tobytes())
+    return dst
 
 
 def decode_wav(wav_path: str, freq_hz: int, label: str) -> bool:
-    """Run slowrx-cli on the file. Returns True if a PNG was produced."""
-    ts_ms = int(time.time() * 1000)
-
-    # Skip files that are pure noise — no point invoking slowrx.
-    if _is_noise(wav_path):
-        print(
-            f"[SSTV] Skipping {os.path.basename(wav_path)} — noise floor only "
-            f"(no signal at {freq_hz/1e6:.3f} MHz)",
-            flush=True,
-        )
-        return False
+    """Return True if this capture has a complete indexed-format PNG."""
+    name = os.path.basename(wav_path)
+    match = _CAPTURE.fullmatch(name)
+    timestamp = int(match[2]) if match else int(os.path.getmtime(wav_path))
+    if timestamp >= 1_000_000_000_000:
+        timestamp //= 1000
+    dst = os.path.join(OUTPUT_DIR, f"sstv_{freq_hz}_{timestamp}.png")
+    if os.path.isfile(dst):
+        return True
 
     with tempfile.TemporaryDirectory() as tmp:
-        # slowrx-cli requires 44100 Hz mono; resample if needed.
-        src_rate = _wav_sample_rate(wav_path)
-        if src_rate != SLOWRX_RATE:
-            resampled = os.path.join(tmp, "resampled.wav")
-            try:
-                _resample_to(wav_path, resampled)
-            except Exception as exc:
-                print(f"[SSTV] Resample failed for {os.path.basename(wav_path)}: {exc}", flush=True)
-                return False
-            decode_input = resampled
-        else:
-            decode_input = wav_path
+        try:
+            decode_input = _prepare_audio(wav_path, os.path.join(tmp, "resampled.wav"))
+        except (wave.Error, EOFError, ValueError) as exc:
+            print(f"[SSTV] Invalid WAV {name}: {exc}", flush=True)
+            return False
+        if decode_input is None:
+            return False
 
         bmp_path = os.path.join(tmp, "result.bmp")
         try:
             result = subprocess.run(
                 ["slowrx-cli", "-v", "-r", str(SLOWRX_RATE),
                  "-o", bmp_path, decode_input],
-                capture_output=True, text=True, timeout=300,
+                check=False, capture_output=True, text=True, errors="replace", timeout=300,
             )
         except subprocess.TimeoutExpired:
             print(f"[SSTV] Timeout decoding {os.path.basename(wav_path)}", flush=True)
             return False
-        except FileNotFoundError:
-            print("[SSTV] slowrx-cli not found in PATH", flush=True)
-            return False
 
-        if not os.path.exists(bmp_path):
+        if result.returncode or not os.path.exists(bmp_path):
             stderr_snip = (result.stderr or "").strip()[:120]
             stdout_snip = (result.stdout or "").strip()[:120]
             print(
@@ -220,118 +186,87 @@ def decode_wav(wav_path: str, freq_hz: int, label: str) -> bool:
             )
             return False
 
-        dst = os.path.join(OUTPUT_DIR, f"sstv_{freq_hz}_{ts_ms}.png")
         try:
             bmp_to_png(bmp_path, dst)
-        except Exception as exc:
-            print(f"[SSTV] BMP→PNG conversion failed: {exc}", flush=True)
+        except UnidentifiedImageError as exc:
+            print(f"[SSTV] Invalid BMP for {name}: {exc}", flush=True)
             return False
         print(f"[SSTV] Decoded {label} image → {os.path.basename(dst)}", flush=True)
         return True
 
 
-def _is_stable(path: str, min_age: int) -> bool:
-    """Check the file is older than min_age and not currently growing."""
-    try:
-        st1 = os.stat(path)
-    except OSError:
-        return False
-    if (time.time() - st1.st_mtime) < min_age:
-        return False
-    return True
-
-
-def _snapshot(path: str) -> str | None:
-    """Atomically copy the candidate WAV to our private workdir before
-    processing, so the upstream voice cleanup can delete the original
-    without breaking the decode."""
-    os.makedirs(_SNAPSHOT_DIR, exist_ok=True)
-    dst = os.path.join(_SNAPSHOT_DIR, os.path.basename(path))
-    try:
-        shutil.copy2(path, dst)
-    except (OSError, FileNotFoundError) as exc:
-        print(f"[SSTV] Snapshot failed for {os.path.basename(path)}: {exc}", flush=True)
-        return None
-    return dst
+def _identity(st: os.stat_result) -> tuple[int, int, int]:
+    return st.st_ino, st.st_size, st.st_mtime_ns
 
 
 def _scan_dir(directory: str) -> None:
-    if not os.path.isdir(directory):
-        return
-    min_age = DIR_MIN_AGE.get(directory, DEFAULT_MIN_AGE)
+    directory = os.path.normpath(directory)
+    min_age = DIR_MIN_AGE.get(Path(directory).name, DEFAULT_MIN_AGE)
     try:
         entries = os.listdir(directory)
-    except OSError:
+    except FileNotFoundError:
         return
+    except OSError as exc:
+        print(f"[SSTV] Cannot list {directory}: {exc}", flush=True)
+        return
+
+    # Remove vanished captures only after a successful listing. Ageing
+    # entries out sooner than MAX_FILE_AGE_SEC re-decodes the same backlog.
+    if len(_seen) >= 5000:
+        present = set(entries)
+        for cached in list(_seen):
+            if os.path.dirname(cached) == directory and os.path.basename(cached) not in present:
+                del _seen[cached]
+
     for fname in entries:
-        if not fname.endswith(".wav"):
+        match = _CAPTURE.fullmatch(fname)
+        if not match:
             continue
-        # Filename layout: {freq_hz}_{ts}.wav  (with optional suffixes)
-        m = re.match(r"^(\d+)_\d+", fname)
-        if not m:
-            continue
-        try:
-            freq_hz = int(m.group(1))
-        except ValueError:
-            continue
+        freq_hz = int(match[1])
         label = classify(freq_hz)
-        if label is None:
+        if not label:
             continue
 
         path = os.path.join(directory, fname)
         try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            continue
+            st = os.stat(path, follow_symlinks=False)
+            identity = _identity(st)
+            if not S_ISREG(st.st_mode) or _seen.get(path) == identity:
+                continue
+            age = time.time() - st.st_mtime
+            if age < min_age or (MAX_FILE_AGE_SEC and age > MAX_FILE_AGE_SEC):
+                continue
 
-        # Skip if we've already processed this exact path+mtime.
-        if _seen.get(path) == mtime:
-            continue
-
-        if MAX_FILE_AGE_SEC and (time.time() - mtime) > MAX_FILE_AGE_SEC:
-            _seen[path] = mtime  # remember so we don't re-stat endlessly
-            continue
-
-        if not _is_stable(path, min_age):
-            continue
-
-        # Snapshot first — wins the race against voice cleanup.
-        snapshot = _snapshot(path)
-        if snapshot is None:
-            # File vanished between stat and copy. Mark seen so we don't
-            # log the error every poll.
-            _seen[path] = mtime
-            continue
-
-        _seen[path] = mtime
-        print(
-            f"[SSTV] Processing {fname} ({label}, {freq_hz/1e6:.3f} MHz) "
-            f"from {directory}",
-            flush=True,
-        )
-        try:
-            decode_wav(snapshot, freq_hz, label)
-        except Exception as exc:
+            # Open once so voice cleanup can unlink the source during the copy.
+            # Retry growing files and transient storage failures next poll.
+            with tempfile.TemporaryDirectory(dir=_SNAPSHOT_DIR) as tmp:
+                snapshot = os.path.join(tmp, fname)
+                with open(path, "rb") as src, open(snapshot, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                    if dst.tell() != st.st_size or _identity(os.fstat(src.fileno())) != identity:
+                        continue
+                decode_wav(snapshot, freq_hz, label)
+                _seen[path] = identity
+                mark_progress()
+        except FileNotFoundError as exc:
+            if exc.filename != path:
+                print(f"[SSTV] Error on {fname}: {exc}", flush=True)
+        except Exception as exc:  # Isolate a bad capture from other files and inboxes.
             print(f"[SSTV] Error on {fname}: {exc}", flush=True)
-        finally:
-            try:
-                os.unlink(snapshot)
-            except OSError:
-                pass
-
-
-def _gc_seen() -> None:
-    """Drop stale _seen entries so the dict doesn't grow forever."""
-    if len(_seen) < 5000:
-        return
-    cutoff = time.time() - 86400
-    for path in [p for p, t in _seen.items() if t < cutoff]:
-        _seen.pop(path, None)
 
 
 # ---------------------------------------------------------------------------
 # Main loop
 # ---------------------------------------------------------------------------
+
+def mark_progress():
+    """Publish loop progress locally even on quiet bands."""
+    path = os.getenv("WORKER_HEARTBEAT_PATH")
+    if path and time.monotonic() - getattr(mark_progress, "last", -60) >= 10:
+        mark_progress.last = time.monotonic()
+        with open(path, "w") as f:
+            f.write(str(time.time()))
+
 
 def main() -> None:
     os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -339,7 +274,7 @@ def main() -> None:
     ranges_str = ", ".join(
         f"{lo/1e6:.3f}–{hi/1e6:.3f} MHz ({lbl})" for lo, hi, lbl in SSTV_RANGES
     )
-    print(f"[SSTV] decoder started", flush=True)
+    print("[SSTV] decoder started", flush=True)
     print(f"[SSTV] Watching: {AUDIO_DIRS}", flush=True)
     print(f"[SSTV] Ranges:   {ranges_str}", flush=True)
     print(f"[SSTV] Output:   {OUTPUT_DIR}", flush=True)
@@ -347,7 +282,7 @@ def main() -> None:
     while True:
         for d in AUDIO_DIRS:
             _scan_dir(d)
-        _gc_seen()
+        mark_progress()
         time.sleep(POLL_SEC)
 
 

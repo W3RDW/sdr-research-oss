@@ -161,7 +161,11 @@ def clean_up_after_crash():
     never touch each other's files, and the age limit (with a minute's allowance
     for clock skew) protects files this run is still writing.
     """
-    for directory in (VOICE_DIR, CW_DIR, PAGER_DIR, DET_DIR):
+    for directory in (DET_DIR, VOICE_DIR, CW_DIR, PAGER_DIR):
+        try:
+            os.makedirs(directory, exist_ok=True)
+        except OSError:
+            continue
         remove_stale_parts(directory, f".{CAPTURE_ID}.part", PROCESS_START - 60)
 
 
@@ -203,8 +207,93 @@ class SharedStatusWriter(threading.Thread):
                     print(f"[STATUS] Write error: {e}", flush=True)
 
 
-for d in (VOICE_DIR, CW_DIR, PAGER_DIR, DET_DIR):
-    os.makedirs(d, exist_ok=True)
+class AudioSpool(threading.Thread):
+    """Stage complete clips locally, then publish metadata before the shared WAV.
+
+    The directory survives container restarts within a pod. Never wait for
+    network I/O under the recorder or tuning locks. New captures are refused
+    when full, without evicting clips waiting for delivery.
+    """
+
+    def __init__(self, root, destinations, limit):
+        super().__init__(daemon=True, name="AudioSpool")
+        self.limit = limit
+        self.lock = threading.Lock()
+        self.reserved = 0
+        self.paths = {dest: os.path.join(root, os.path.basename(dest)) for dest in destinations}
+        for folder in self.paths.values():
+            os.makedirs(folder, exist_ok=True)
+            # No live recorders yet. Never remove a finalized clip.
+            remove_stale_parts(folder, f".{CAPTURE_ID}.part", time.time() + 1)
+
+    def reserve(self, dest, size):
+        with self.lock:
+            used = 0
+            for folder in self.paths.values():
+                for entry in os.scandir(folder):
+                    if entry.name.endswith(".wav"):
+                        try:
+                            used += entry.stat().st_size + 8192
+                        except FileNotFoundError:
+                            continue  # just delivered
+            fs = os.statvfs(self.paths[dest])
+            if (self.reserved + size + used > self.limit or
+                    self.reserved + size > fs.f_bavail * fs.f_frsize):
+                return None
+            self.reserved += size
+            return self.paths[dest]
+
+    def release(self, size):
+        with self.lock:
+            self.reserved -= size
+
+    def deliver(self, local, dest):
+        import shutil
+        final = os.path.join(dest, os.path.basename(local))
+        metadata = local[:-4] + ".capture.json"
+        sidecar = final[:-4] + ".capture.json"
+        os.makedirs(dest, exist_ok=True)
+        # A crash between publication and local cleanup may leave both copies.
+        try:
+            os.stat(final)
+        except FileNotFoundError:
+            tmp = final + f".{CAPTURE_ID}.part"
+            shutil.copyfile(local, tmp)
+            shutil.copyfile(metadata, sidecar + ".tmp")
+            os.replace(sidecar + ".tmp", sidecar)
+            os.replace(tmp, final)
+        else:
+            import filecmp
+            if not (filecmp.cmp(local, final, shallow=False)
+                    and filecmp.cmp(metadata, sidecar, shallow=False)):
+                raise FileExistsError("Conflicting recording already exists")
+        os.unlink(local)
+        os.unlink(metadata)
+        print(f"[SPOOL] Published {final}", flush=True)
+
+    def drain_once(self):
+        for dest, folder in self.paths.items():
+            for name in sorted(os.listdir(folder)):
+                if not name.endswith(".wav"):
+                    continue
+                try:
+                    self.deliver(os.path.join(folder, name), dest)
+                except OSError as exc:
+                    print(f"[SPOOL] Deferred {name}: {type(exc).__name__}", flush=True)
+                    break  # avoid hammering a failing mount
+
+    def run(self):
+        while True:
+            self.drain_once()
+            time.sleep(2)
+
+
+AUDIO_SPOOL = None
+SPOOL_ROOT = os.getenv("AUDIO_SPOOL_DIR", "")
+if not SPOOL_ROOT:
+    for d in (VOICE_DIR, CW_DIR, PAGER_DIR, DET_DIR):
+        os.makedirs(d, exist_ok=True)
+
 
 # Frequency-based output routing — directs recordings to mode-specific
 # subdirectories so downstream decoders process only relevant files.
@@ -249,6 +338,8 @@ class SquelchRecorder(gr.sync_block):
         self.tail_samples = int(tail_seconds * audio_rate)
         self.min_samples  = int(min_seconds * audio_rate)
         self.max_samples  = int(max_seconds * audio_rate)
+        self._normal_max = self.max_samples
+        self._cw_guard = os.getenv("CW_STEADY_GUARD", "1") == "1"
 
         self.state         = self.IDLE
         self.idle_since    = time.time()
@@ -266,13 +357,33 @@ class SquelchRecorder(gr.sync_block):
     def _open_wav(self):
         ts = int(time.time())
         prefix = "cw_" if self.is_cw else ""
-        path = os.path.join(self.out_dir, f"{prefix}{self.freq_hz}_{ts}.wav")
+        self._sstv = self.rf_gated and (
+            144_490_000 <= self.freq_hz <= 144_510_000 or
+            145_790_000 <= self.freq_hz < 145_805_000
+        )
+        self.max_samples = max(self._normal_max, 300 * self.audio_rate) if self._sstv else self._normal_max
+        directory = self.out_dir
+        if AUDIO_SPOOL:
+            self._reservation = 2 * (self.max_samples + self._preroll_limit + 65536) + 8192
+            directory = AUDIO_SPOOL.reserve(directory, self._reservation)
+            if directory is None:
+                print("[SPOOL] Full, capture skipped for 5s", flush=True)
+                self.set_full_backoff()
+                return False
+        path = os.path.join(directory, f"{prefix}{self.freq_hz}_{ts}.wav")
         # Write under a temp name and rename on close: the indexer and the
         # decoders glob *.wav, so they must never see an in-progress file —
         # indexing one that is later discarded leaves an orphan DB row whose
         # stream 404s in the UI.
         self._tmp_path = f"{path}.{CAPTURE_ID}.part"
-        self.wf = wave.open(self._tmp_path, "wb")
+        try:
+            self.wf = wave.open(self._tmp_path, "wb")
+        except OSError as exc:
+            if AUDIO_SPOOL:
+                AUDIO_SPOOL.release(self._reservation)
+            print(f"[REC] Cannot open WAV: {type(exc).__name__}", flush=True)
+            self.set_full_backoff()
+            return False
         self.wf.setnchannels(1)
         self.wf.setsampwidth(2)
         self.wf.setframerate(self.audio_rate)
@@ -281,7 +392,16 @@ class SquelchRecorder(gr.sync_block):
         self._nactive = 0
         self.current_path = path
         self._preroll_written = 0
+        self._envelope = []
+        self._remainder = np.empty(0, dtype=np.float32)
+        self._tone_frames = 0
         print(f"[REC] Opened {path}", flush=True)
+        return True
+
+    def set_full_backoff(self):
+        self.state = self.IDLE
+        self._inhibit_until = time.time() + 5
+        self._clear_preroll()
 
     def _clear_preroll(self):
         self._preroll.clear()
@@ -302,7 +422,40 @@ class SquelchRecorder(gr.sync_block):
             else:
                 self._preroll_count -= len(oldest)
 
+    def _measure_modulation(self, samples):
+        # Fixed 10 ms frames independent of scheduler chunk size. CW input
+        # is already a magnitude envelope. Keep a single float per frame.
+        width = max(1, self.audio_rate // 100)
+        data = np.concatenate((self._remainder, samples))
+        end = len(data) // width * width
+        self._remainder = data[end:].copy()
+        if not end:
+            return
+        frames = data[:end].reshape(-1, width)
+        if self.is_cw:
+            self._envelope.extend(np.mean(frames, axis=1))
+        elif self._sstv:
+            # SSTV uses strong tones at 1100-2300 Hz. A loud signal may
+            # bypass the voice noise gate only with sustained tonal energy.
+            power = np.abs(np.fft.rfft(frames, axis=1)) ** 2
+            band = power[:, 11:24].sum(axis=1)
+            self._tone_frames += int(np.count_nonzero(band > 0.7 * power.sum(axis=1)))
+
+    def _steady_cw(self):
+        if not self.is_cw or not self._cw_guard or len(self._envelope) < 310:
+            return False
+        # Reject only a continuous, nearly flat envelope. A single internal
+        # 10 ms key-up gap, fading, or ambiguous short clip keeps the WAV.
+        levels = np.asarray(self._envelope)
+        active = np.flatnonzero(levels > self.close_thresh)
+        if not len(active) or active[-1] - active[0] < 309:
+            return False
+        interior = levels[active[0] + 5:active[-1] - 4]
+        return bool(interior.min() > 0.7 * interior.max())
+
     def _write_audio(self, samples):
+        if (self.is_cw and self._cw_guard) or (self._sstv and self._tone_frames < 50):
+            self._measure_modulation(samples)
         pcm = (np.clip(samples * self.pcm_gain, -1.0, 1.0) * 32767).astype(np.int16)
         self.wf.writeframes(pcm.tobytes())
         self.samples_written += len(samples)
@@ -320,7 +473,8 @@ class SquelchRecorder(gr.sync_block):
         else:
             rms_db = 10.0 * math.log10(self._sumsq / self._nactive + 1e-30) \
                 if self._nactive else -300.0
-            if not self.is_cw and rms_db >= NOISE_DISCARD_RMS_DB:
+            if self._steady_cw() or (not self.is_cw and rms_db >= NOISE_DISCARD_RMS_DB
+                                     and self._tone_frames < 50):
                 try:
                     os.remove(self._tmp_path)
                     print(f"[REC] Discarded noise recording {self.current_path} "
@@ -335,6 +489,7 @@ class SquelchRecorder(gr.sync_block):
                                    "device_serial": CAPTURE_DEVICE_SERIAL,
                                    "frequency_hz": self.freq_hz, "sample_rate": SAMPLE_RATE,
                                    "pcm_gain": self.pcm_gain,
+                                   "sstv_candidate": self._tone_frames >= 50,
                                    "preroll_seconds": self._preroll_written / self.audio_rate,
                                    "unscaled_active_rms_db": rms_db}, metadata)
                     os.replace(metadata_path + ".tmp", metadata_path)
@@ -343,6 +498,8 @@ class SquelchRecorder(gr.sync_block):
                           f"({self.samples_written / self.audio_rate:.1f}s, rms={rms_db:.1f} dB)", flush=True)
                 except OSError as e:
                     print(f"[REC] Rename failed for {self.current_path}: {e}", flush=True)
+        if AUDIO_SPOOL:
+            AUDIO_SPOOL.release(self._reservation)
         self.wf = None
         self.idle_since = time.time()
 
@@ -398,7 +555,8 @@ class SquelchRecorder(gr.sync_block):
                     self._clear_preroll()
                     return n
                 if rms > self.open_thresh and time.time() >= self._inhibit_until:
-                    self._open_wav()
+                    if not self._open_wav():
+                        return n
                     for chunk in self._preroll:
                         self._write_audio(chunk)
                     self._preroll_written = self._preroll_count
@@ -1219,9 +1377,7 @@ class SatWindowMonitor(threading.Thread):
         time.sleep(10)
         while True:
             try:
-                with self.tb._tune_lock:
-                    if time.time() >= self.tb.settle_until:
-                        self._tick()
+                self._tick()
             except Exception as e:
                 print(f"[SAT] Error: {e}", flush=True)
             time.sleep(30)
@@ -1232,6 +1388,13 @@ class SatWindowMonitor(threading.Thread):
                 data = json.load(f)
         except (OSError, ValueError):
             return
+        # Never hold the tuning lock across a shared filesystem read.
+        # A stalled prediction must not block FFT sampling or the scanner.
+        with self.tb._tune_lock:
+            if time.time() >= self.tb.settle_until:
+                self._apply_windows(data)
+
+    def _apply_windows(self, data):
         now = time.time()
         current: set[int] = set()
         for w in data.get("windows", []):
@@ -1293,6 +1456,11 @@ class RFPowerMonitor(threading.Thread):
 # Main
 # ---------------------------------------------------------------------------
 def main():
+    global AUDIO_SPOOL
+    if SPOOL_ROOT:
+        AUDIO_SPOOL = AudioSpool(SPOOL_ROOT, (VOICE_DIR, CW_DIR, PAGER_DIR),
+                                 int(os.getenv("AUDIO_SPOOL_MIB", "256")) * 1024**2)
+        AUDIO_SPOOL.start()
     print("=" * 60, flush=True)
     print("  Unified SDR Flowgraph", flush=True)
     print(f"  Capture ID:      {CAPTURE_ID}", flush=True)
@@ -1331,7 +1499,10 @@ def main():
     scanner = ScanScheduler(tb)
     scanner.start()
 
-    rf_mon = RFPowerMonitor(tb, [fft_det, scanner, status_writer], status_writer)
+    workers = [fft_det, scanner, status_writer]
+    if AUDIO_SPOOL:
+        workers.append(AUDIO_SPOOL)
+    rf_mon = RFPowerMonitor(tb, workers, status_writer)
     rf_mon.start()
 
     if AUTO_SQUELCH:

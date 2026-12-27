@@ -1,22 +1,4 @@
-"""sdr-watchdog — auto-recovery loop for the sdr-research stack.
-
-This service runs as a single-replica Deployment in the sdr-research namespace
-and supervises the SDR data pipeline. Once a minute it polls the API's
-/api/v1/admin/radio-status endpoint, compares each radio's freshness to a
-configured threshold, and walks an escalation state machine per radio:
-
-    GREEN  → fresh data within threshold; clear any prior escalation
-    YELLOW → just went stale; wait one cycle (transient)
-    ORANGE → stale beyond restart threshold; rollout-restart the deployment
-    RED    → still stale after restart; fire webhook alert and back off
-
-State is persisted in a ConfigMap (sdr-watchdog-state) so that restarting the
-watchdog itself does not reset escalation counters. Hardware-level outages
-(USB device gone, dongle dead, VMware passthrough lost) are explicitly
-recognised as un-recoverable from software: after the first failed restart we
-escalate straight to RED so the operator gets paged instead of cycling pods
-forever.
-"""
+"""Bounded recovery for capture Deployments with stalled sample heartbeats."""
 
 from __future__ import annotations
 
@@ -24,18 +6,12 @@ import json
 import os
 import sys
 import time
-import traceback
-import urllib.error
 import urllib.request
-from datetime import datetime, timezone
-from typing import Any, Optional
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from urllib.parse import urljoin
 
 from kubernetes import client, config
-
-
-# ---------------------------------------------------------------------------
-# Configuration
-# ---------------------------------------------------------------------------
 
 NAMESPACE = os.environ.get("WATCHDOG_NAMESPACE", "sdr-research")
 API_URL = os.environ.get(
@@ -46,68 +22,36 @@ STATE_CONFIGMAP = os.environ.get("WATCHDOG_STATE_CM", "sdr-watchdog-state")
 CYCLE_SECONDS = int(os.environ.get("WATCHDOG_CYCLE_SECONDS", "60"))
 ALERT_WEBHOOK_URL = os.environ.get("ALERT_WEBHOOK_URL", "").strip()
 DRY_RUN = os.environ.get("WATCHDOG_DRY_RUN", "").lower() in ("1", "true", "yes")
-
-# After ORANGE-stage restart we wait at least this long before escalating to
-# RED, so we don't paint a slow-starting decoder as a hardware failure.
 RESTART_GRACE_SECONDS = int(os.environ.get("WATCHDOG_RESTART_GRACE_SECONDS", "600"))
-
-# Per-radio rules. `source` matches the API's source name; `kind` selects
-# whether the freshness number comes from the recordings or spots table.
-# `deployment` is what we rollout-restart on ORANGE; daemonset is unused for
-# now (USB reset is a future enhancement) but recorded for the alert payload.
-#
-# stale_after: how long without data before we even consider acting
-# restart_after: total stale time before we rollout-restart the deployment
-# alert_after_actions: how many failed restart attempts before paging
-RADIOS: list[dict[str, Any]] = [
-    {
-        "name": "airspy-2m",
-        "source": "airspy-2m",
-        "kind": "recording",
-        "deployment": "unified-sdr",
-        "daemonset": None,
-        "stale_after": 600,         # 10 min — 2m is busy
-        "restart_after": 1800,      # 30 min stale → rollout restart
-        "alert_after_actions": 2,
-    },
-    {
-        "name": "rtl-70cm",
-        "source": "rtl-70cm",
-        "kind": "recording",
-        "deployment": "unified-sdr-70cm",
-        "daemonset": "rtl-sdr-tcp-70cm",
-        "stale_after": 1800,        # 70cm is sparse
-        "restart_after": 3600,      # 1h stale → restart
-        "alert_after_actions": 1,   # one failed restart → it's hardware
-    },
-    {
-        "name": "ft8-wspr",
-        "source": "spots-ft8",
-        "kind": "spot",
-        "deployment": "ft8-wspr-decoder",
-        "daemonset": None,
-        "stale_after": 1200,        # 20 min — band cycling + WSPR slots
-        "restart_after": 3600,
-        "alert_after_actions": 2,
-    },
-]
-
-STAGE_GREEN = "green"
-STAGE_YELLOW = "yellow"
-STAGE_ORANGE = "orange"
-STAGE_RED = "red"
+REQUEST_TIMEOUT = 10
+FRESH_SECONDS = 90  # Match the capture readiness probes.
 
 
-# ---------------------------------------------------------------------------
-# Kubernetes / state helpers
-# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Radio:
+    name: str  # Preserve the existing ConfigMap keys.
+    band: str
+    deployment: str
+    restart_after: int
+
+
+# Spot-only decoders have no independent sample heartbeat. A quiet band or a
+# disabled mode can go indefinitely without a recording or spot.
+RADIOS = (
+    Radio("airspy-2m", "2m", "unified-sdr", 1800),
+    Radio("rtl-70cm", "70cm", "unified-sdr-70cm", 3600),
+    Radio("rtl-hf", "hf-rtl", "unified-sdr-hf-rtl", 3600),
+)
+
+
+@dataclass(frozen=True)
+class Heartbeat:
+    seen: datetime
+    age: int
+
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _now_ts() -> float:
-    return time.time()
+    return datetime.now(UTC).isoformat()
 
 
 def _load_kube() -> tuple[client.AppsV1Api, client.CoreV1Api]:
@@ -118,252 +62,232 @@ def _load_kube() -> tuple[client.AppsV1Api, client.CoreV1Api]:
     return client.AppsV1Api(), client.CoreV1Api()
 
 
-def _load_state(core: client.CoreV1Api) -> dict[str, dict[str, Any]]:
-    """Read state ConfigMap; create empty one if missing."""
+def _load_state(core: client.CoreV1Api) -> tuple[dict, str]:
+    """Never interpret unreadable state as a fresh restart budget."""
     try:
-        cm = core.read_namespaced_config_map(STATE_CONFIGMAP, NAMESPACE)
-    except client.ApiException as e:
-        if e.status != 404:
+        cm = core.read_namespaced_config_map(STATE_CONFIGMAP, NAMESPACE, _request_timeout=REQUEST_TIMEOUT)
+    except client.ApiException as exc:
+        if exc.status != 404:
             raise
+        if DRY_RUN:
+            return {}, ""
         body = client.V1ConfigMap(
             metadata=client.V1ObjectMeta(name=STATE_CONFIGMAP, namespace=NAMESPACE),
             data={"state.json": "{}"},
         )
-        cm = core.create_namespaced_config_map(NAMESPACE, body)
-    raw = (cm.data or {}).get("state.json", "{}")
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError:
-        return {}
+        cm = core.create_namespaced_config_map(NAMESPACE, body, _request_timeout=REQUEST_TIMEOUT)
+    state = json.loads(cm.data["state.json"])
+    if not isinstance(state, dict) or not cm.metadata.resource_version:
+        raise ValueError("Invalid watchdog state")
+    return state, cm.metadata.resource_version
 
 
-def _save_state(core: client.CoreV1Api, state: dict[str, dict[str, Any]]) -> None:
-    body = {"data": {"state.json": json.dumps(state, indent=2, sort_keys=True)}}
-    core.patch_namespaced_config_map(STATE_CONFIGMAP, NAMESPACE, body)
-
-
-def _fetch_radio_status() -> Optional[list[dict[str, Any]]]:
-    try:
-        with urllib.request.urlopen(API_URL, timeout=10) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        print(f"[watchdog] could not fetch radio-status: {exc}", flush=True)
-        return None
-    return payload.get("radios", [])
-
-
-def _rollout_restart(apps: client.AppsV1Api, deployment: str) -> bool:
-    """Trigger a rollout restart by patching the pod template annotation."""
-    if DRY_RUN:
-        print(f"[watchdog] DRY_RUN: would restart deploy/{deployment}", flush=True)
-        return True
+def _save_state(core: client.CoreV1Api, state: dict, version: str) -> None:
+    # On conflict or timeout, abandon the cycle before issuing any rollout.
     body = {
-        "spec": {
-            "template": {
-                "metadata": {
-                    "annotations": {
-                        "sdr-watchdog/restartedAt": _now_iso(),
-                    }
-                }
-            }
-        }
+        "metadata": {"resourceVersion": version},
+        "data": {"state.json": json.dumps(state, sort_keys=True)},
     }
+    core.patch_namespaced_config_map(STATE_CONFIGMAP, NAMESPACE, body, _request_timeout=REQUEST_TIMEOUT)
+
+
+def _fetch_heartbeat(band: str) -> Heartbeat | None:
+    # Keep the existing API URL setting, including any path prefix. The
+    # radio-status aggregate measures traffic and cannot prove a stall.
+    url = urljoin(API_URL.rstrip("/"), f"sdr-health?band={band}")
     try:
-        apps.patch_namespaced_deployment(deployment, NAMESPACE, body)
-        print(f"[watchdog] rollout restarted deploy/{deployment}", flush=True)
-        return True
-    except client.ApiException as exc:
-        print(f"[watchdog] failed to restart deploy/{deployment}: {exc}", flush=True)
-        return False
+        with urllib.request.urlopen(url, timeout=REQUEST_TIMEOUT) as resp:
+            row = json.load(resp)
+        if not isinstance(row, dict) or row.get("band") != band or row.get("source") != "heartbeat":
+            return None
+        age = row.get("last_seen_seconds")
+        if type(age) is not int or age < 0:
+            return None
+        fresh = row.get("status") == "ok" and row.get("healthy") is True and age < FRESH_SECONDS
+        stale = row.get("status") == "stale" and row.get("healthy") is False and age >= 300
+        if fresh or stale:
+            seen = datetime.fromisoformat(row["last_seen_at"])
+            if seen.year > 1970:  # Reject unset sample clocks (epoch zero).
+                return Heartbeat(seen, age)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"[watchdog] {band}: health unavailable ({type(exc).__name__})", flush=True)
+    return None
 
 
-def _send_alert(payload: dict[str, Any]) -> None:
-    if not ALERT_WEBHOOK_URL:
-        print(f"[watchdog] (no webhook configured) alert: {json.dumps(payload)}", flush=True)
-        return
-    body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        ALERT_WEBHOOK_URL,
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=10):
-            pass
-        print(f"[watchdog] alert delivered: {payload.get('summary')}", flush=True)
-    except urllib.error.URLError as exc:
-        print(f"[watchdog] alert delivery failed: {exc}", flush=True)
+def _rollout_restart(apps: client.AppsV1Api, deployment: str, version: str) -> None:
+    # A concurrent scale-down or rollout must invalidate our decision.
+    body = {
+        "metadata": {"resourceVersion": version},
+        "spec": {"template": {"metadata": {"annotations": {"sdr-watchdog/restartedAt": _now_iso()}}}},
+    }
+    apps.patch_namespaced_deployment(deployment, NAMESPACE, body, _request_timeout=REQUEST_TIMEOUT)
+    print(f"[watchdog] rollout restarted deploy/{deployment}", flush=True)
 
 
-def _deployment_is_desired(apps: client.AppsV1Api, deployment: str) -> bool:
-    """Skip radios whose deployment is intentionally scaled to zero."""
-    try:
-        d = apps.read_namespaced_deployment(deployment, NAMESPACE)
-    except client.ApiException:
-        return False
-    return (d.spec.replicas or 0) > 0
-
-
-# ---------------------------------------------------------------------------
-# State machine
-# ---------------------------------------------------------------------------
-
-def _radio_state(state: dict[str, Any], name: str) -> dict[str, Any]:
-    return state.setdefault(name, {
-        "stage": STAGE_GREEN,
-        "since_ts": 0.0,
-        "last_action_ts": 0.0,
-        "action_count": 0,
-        "last_alert_ts": 0.0,
-    })
-
-
-def _evaluate_radio(
-    radio: dict[str, Any],
-    radio_status: dict[str, Any],
-    radio_state: dict[str, Any],
-    apps: client.AppsV1Api,
-) -> dict[str, Any]:
-    """Run one decision cycle for a single radio. Mutates radio_state in place."""
-    last_seen = radio_status.get("last_seen_seconds")
-    now = _now_ts()
-    name = radio["name"]
-    stage = radio_state["stage"]
-
-    if last_seen is None:
-        # No data ever seen — treat as max staleness so the state machine
-        # behaves the same as a long outage.
-        last_seen = 10**9
-
-    # GREEN — fresh
-    if last_seen < radio["stale_after"]:
-        if stage != STAGE_GREEN:
-            print(f"[watchdog] {name}: recovered (last_seen={last_seen}s) → GREEN", flush=True)
-        radio_state.update(
-            stage=STAGE_GREEN, since_ts=0.0, action_count=0,
-            last_action_ts=0.0, last_alert_ts=0.0,
-        )
-        return radio_state
-
-    # YELLOW — just stale, give it one cycle
-    if last_seen < radio["restart_after"]:
-        if stage == STAGE_GREEN:
-            print(f"[watchdog] {name}: gone stale (last_seen={last_seen}s) → YELLOW", flush=True)
-            radio_state.update(stage=STAGE_YELLOW, since_ts=now)
-        return radio_state
-
-    # ORANGE — stale long enough to act
-    actions = radio_state.get("action_count", 0)
-    if stage in (STAGE_GREEN, STAGE_YELLOW) or (
-        stage == STAGE_ORANGE and now - radio_state.get("last_action_ts", 0) > RESTART_GRACE_SECONDS
-    ):
-        if actions >= radio["alert_after_actions"]:
-            # Skip restart, go straight to RED — restart attempts have not
-            # brought it back, so this is almost certainly hardware. Don't
-            # cycle the pod forever.
-            return _enter_red(radio, radio_status, radio_state, last_seen)
-
-        deployment = radio["deployment"]
-        if not _deployment_is_desired(apps, deployment):
-            print(f"[watchdog] {name}: deploy/{deployment} replicas=0, skipping", flush=True)
-            radio_state.update(stage=STAGE_GREEN, since_ts=0.0, action_count=0)
-            return radio_state
-
-        print(
-            f"[watchdog] {name}: stale {last_seen}s ≥ {radio['restart_after']}s — "
-            f"restarting deploy/{deployment} (attempt {actions + 1}/{radio['alert_after_actions']})",
-            flush=True,
-        )
-        ok = _rollout_restart(apps, deployment)
-        radio_state.update(
-            stage=STAGE_ORANGE,
-            since_ts=radio_state.get("since_ts") or now,
-            last_action_ts=now,
-            action_count=actions + 1,
-        )
-        if not ok:
-            # API call failed; escalate immediately so we don't silently fail.
-            return _enter_red(radio, radio_status, radio_state, last_seen)
-        return radio_state
-
-    # ORANGE but still inside grace period — wait
-    return radio_state
-
-
-def _enter_red(
-    radio: dict[str, Any],
-    radio_status: dict[str, Any],
-    radio_state: dict[str, Any],
-    last_seen: int,
-) -> dict[str, Any]:
-    """Fire alert and stop touching the radio until it recovers on its own."""
-    now = _now_ts()
-    if radio_state.get("stage") == STAGE_RED and now - radio_state.get("last_alert_ts", 0) < 3600:
-        # Already alerted in the last hour, don't spam
-        return radio_state
+def _send_alert(radio: Radio, beat: Heartbeat) -> None:
     summary = (
-        f"SDR radio '{radio['name']}' is stale ({last_seen}s, no data) — "
-        f"{radio_state.get('action_count', 0)} restart attempt(s) failed. "
-        f"Likely hardware: check USB / passthrough / dongle on the host."
+        f"{radio.name}: sample heartbeat still stale ({beat.age}s) after one "
+        "restart attempt. Check the receiver, capture logs and shared storage."
     )
-    print(f"[watchdog] {radio['name']}: → RED  {summary}", flush=True)
-    _send_alert({
+    print(f"[watchdog] {summary}", flush=True)
+    if not ALERT_WEBHOOK_URL:
+        return
+    payload = {
         "summary": summary,
         "kind": "sdr-watchdog",
         "severity": "critical",
-        "radio": radio["name"],
-        "deployment": radio.get("deployment"),
-        "daemonset": radio.get("daemonset"),
-        "last_seen_seconds": last_seen,
-        "last_seen_at": radio_status.get("last_seen_at"),
-        "restart_attempts": radio_state.get("action_count", 0),
+        "radio": radio.name,
+        "deployment": radio.deployment,
+        "last_seen_seconds": beat.age,
+        "last_seen_at": beat.seen.isoformat(),
+        "restart_attempts": 1,
         "ts": _now_iso(),
-    })
-    radio_state.update(stage=STAGE_RED, last_alert_ts=now)
-    return radio_state
+    }
+    req = urllib.request.Request(
+        ALERT_WEBHOOK_URL, data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"}
+    )
+    with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT):
+        pass
 
 
-# ---------------------------------------------------------------------------
-# Main loop
-# ---------------------------------------------------------------------------
+def _stalled_pod(core: client.CoreV1Api, radio: Radio) -> bool:
+    """Leave Pending, terminating and recently restarted containers to Kubernetes."""
+    pods = core.list_namespaced_pod(
+        NAMESPACE, label_selector=f"app={radio.deployment}", _request_timeout=REQUEST_TIMEOUT
+    ).items
+    if len(pods) != 1:
+        return False
+    pod = pods[0]
+    if pod.metadata.deletion_timestamp or pod.status.phase != "Running":
+        return False
+    for container in pod.status.container_statuses or []:
+        if container.name == radio.deployment and container.ready is False:
+            running = container.state.running
+            return bool(
+                running
+                and running.started_at
+                and time.time() - running.started_at.timestamp() >= RESTART_GRACE_SECONDS
+            )
+    return False
+
+
+def _recover(apps, core, radio: Radio, beat: Heartbeat, deployment, state: dict, version: str) -> None:
+    """At most one persisted attempt per outage, including ambiguous PATCH results."""
+    status = deployment.status
+    if (
+        not deployment.metadata.resource_version
+        or status.observed_generation != deployment.metadata.generation
+        or status.replicas != 1
+        or status.updated_replicas != 1
+        or status.ready_replicas
+        or status.unavailable_replicas != 1
+    ):
+        return
+
+    previous = state.get(radio.name, {"stage": "green", "action_count": 0})
+    if previous["stage"] == "red":
+        return
+    now = time.time()
+    if previous["stage"] == "orange" or previous["action_count"] > 0:
+        if now - previous["last_action_ts"] < RESTART_GRACE_SECONDS or DRY_RUN:
+            return
+        state[radio.name] = dict(previous, stage="red", last_alert_ts=now)
+        _save_state(core, state, version)
+        _send_alert(radio, beat)
+        return
+
+    if previous["stage"] not in ("green", "yellow") or not _stalled_pod(core, radio):
+        return
+    if DRY_RUN:
+        print(f"[watchdog] DRY_RUN: would restart deploy/{radio.deployment}", flush=True)
+        return
+    state[radio.name] = {"stage": "orange", "action_count": 1, "last_action_ts": now}
+    _save_state(core, state, version)
+    _rollout_restart(apps, radio.deployment, deployment.metadata.resource_version)
+
+
+def _cycle(apps, core, previous: dict[str, Heartbeat]) -> dict[str, Heartbeat]:
+    # Confirmation is deliberately process-local. A watchdog restart, failed
+    # poll or missing band cannot bridge two observations into a decision.
+    current = {}
+    advancing = set()
+    stalled = []
+    for radio in RADIOS:
+        beat = _fetch_heartbeat(radio.band)
+        if beat is None:
+            continue
+        current[radio.band] = beat
+        old = previous.get(radio.band)
+        if old is None:
+            continue
+        if max(old.age, beat.age) < FRESH_SECONDS and beat.seen > old.seen:
+            advancing.add(radio.name)
+        elif beat.age > old.age >= radio.restart_after and beat.seen == old.seen:
+            stalled.append(radio)
+
+    if not advancing:
+        return current  # No independent evidence that shared storage is progressing.
+
+    state, version = _load_state(core)
+    recovered = advancing.intersection(state)
+    if recovered:
+        for name in recovered:
+            del state[name]
+        if not DRY_RUN:
+            _save_state(core, state, version)
+        return current  # Re-read state before reserving another action.
+
+    # Any other enabled capture must also be advancing. This prevents a
+    # storage outage or incomplete API response from triggering mass restarts.
+    if not stalled:
+        return current
+    candidates = []
+    active_peer = False
+    for radio in RADIOS:
+        try:
+            deployment = apps.read_namespaced_deployment(
+                radio.deployment, NAMESPACE, _request_timeout=REQUEST_TIMEOUT
+            )
+        except client.ApiException as exc:
+            if exc.status == 404:
+                continue
+            raise
+        if deployment.spec.replicas == 0 or deployment.spec.paused or deployment.metadata.deletion_timestamp:
+            continue
+        if radio.name in advancing:
+            active_peer = True
+        else:
+            candidates.append((radio, deployment))
+    if active_peer and len(candidates) == 1:
+        radio, deployment = candidates[0]
+        if radio in stalled and deployment.spec.replicas == 1:
+            _recover(apps, core, radio, current[radio.band], deployment, state, version)
+    return current
+
 
 def _heartbeat() -> None:
     try:
         with open("/tmp/watchdog_heartbeat", "w") as f:
-            f.write(str(_now_ts()))
+            f.write(str(time.time()))
     except OSError:
         pass
 
 
 def main() -> int:
-    print(
-        f"[watchdog] starting; namespace={NAMESPACE} cycle={CYCLE_SECONDS}s "
-        f"dry_run={DRY_RUN} radios={[r['name'] for r in RADIOS]}",
-        flush=True,
-    )
+    print(f"[watchdog] starting; cycle={CYCLE_SECONDS}s dry_run={DRY_RUN}", flush=True)
     apps, core = _load_kube()
+    previous = {}
     while True:
         _heartbeat()
         try:
-            state = _load_state(core)
-            radios = _fetch_radio_status()
-            if radios is None:
-                # API unreachable — don't escalate, the watchdog itself
-                # depends on the API which has its own restart loop.
-                time.sleep(CYCLE_SECONDS)
-                continue
-            by_source = {r["source"]: r for r in radios}
-            for radio in RADIOS:
-                status = by_source.get(radio["source"], {
-                    "source": radio["source"], "last_seen_seconds": None,
-                })
-                rs = _radio_state(state, radio["name"])
-                _evaluate_radio(radio, status, rs, apps)
-            _save_state(core, state)
-        except Exception:
-            print("[watchdog] cycle error:", flush=True)
-            traceback.print_exc()
+            previous = _cycle(apps, core, previous)
+        except Exception as exc:  # noqa: BLE001 - isolate failed cycles, including client transport errors
+            previous = {}
+            # Avoid logging response bodies, credentials or webhook URLs.
+            print(
+                f"[watchdog] cycle error: {type(exc).__name__} status={getattr(exc, 'status', None)}",
+                flush=True,
+            )
         time.sleep(CYCLE_SECONDS)
 
 

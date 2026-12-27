@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# Whisper voice transcription.
+# Local Whisper or Nemotron adapter voice transcription.
 #
 # Default base is CPU-only (python:3.12-slim). For a CUDA/GPU image build with:
 #   --build-arg BASE=nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
