@@ -19,7 +19,7 @@ _TLE_TTL = 3600  # seconds
 # Uncompressed APRS position: !DDMM.mmN/DDDMM.mmW  (symbol table char between)
 # Optional (?:\d{6}[z/h])? handles @DDHHMM[z/h] timestamp prefix in @ packets
 _POS_RE = re.compile(
-    r"[!=@/\\](?:\d{6}[z/h])?(\d{2})(\d{2}\.\d+)([NS])(.)(\d{3})(\d{2}\.\d+)([EW])"
+    r"^(?:[!=]|[@/]\d{6}[zh/])(\d{2})([0-5]\d\.\d+)([NS])([/\\A-Z0-9])(\d{3})([0-5]\d\.\d+)([EW])(?=[!-~])"
 )
 _SPEED_COURSE_RE = re.compile(r"(\d{3})/(\d{3})")
 _ALT_RE = re.compile(r"A=(\d{6})")
@@ -81,6 +81,8 @@ def _parse_position(payload: str):
     lon = float(lon_d) + float(lon_m) / 60
     if lon_h == "W":
         lon = -lon
+    if lat > 90 or lon > 180 or (lat == lon == 0):
+        return None
     return round(lat, 6), round(lon, 6)
 
 
@@ -160,14 +162,15 @@ def get_aprs_stations(
                 stations[cs] = {
                     **p,
                     "last_heard": rec.timestamp.isoformat() if rec.timestamp else None,
-                    "frequency_hz": rec.frequency_hz,
-                    "source": rec.source_sdr or "rf",
+                    "frequency_hz": rec.frequency_hz if rec.source_sdr == "rf" else None,
+                    "source": rec.source_sdr or "unknown",
                 }
             elif p["latitude"] is not None and stations[cs]["latitude"] is None:
                 stations[cs].update({
                     **p,
+                    "frequency_hz": rec.frequency_hz if rec.source_sdr == "rf" else None,
                     "last_heard": rec.timestamp.isoformat() if rec.timestamp else None,
-                    "source": rec.source_sdr or "rf",
+                    "source": rec.source_sdr or "unknown",
                 })
     return {"stations": list(stations.values()), "hours": hours}
 
@@ -186,12 +189,12 @@ def get_aprs_tracks(
             Recording.transcript.isnot(None),
             Recording.timestamp >= since,
         )
-        .order_by(Recording.timestamp)
+        .order_by(desc(Recording.timestamp), desc(Recording.id))
         .limit(5000)
         .all()
     )
     tracks: dict = {}
-    for rec in rows:
+    for rec in reversed(rows):
         for line in (rec.transcript or "").splitlines():
             p = _parse_packet(line)
             if not p or p["latitude"] is None or p["longitude"] is None:
@@ -200,6 +203,7 @@ def get_aprs_tracks(
             if cs not in tracks:
                 tracks[cs] = []
             tracks[cs].append({
+                "source": rec.source_sdr or "unknown",
                 "lat": p["latitude"],
                 "lon": p["longitude"],
                 "timestamp": rec.timestamp.isoformat() if rec.timestamp else None,
@@ -245,8 +249,8 @@ def get_aprs_packets(
                     **p,
                     "id": rec.id,
                     "timestamp": rec.timestamp.isoformat() if rec.timestamp else None,
-                    "frequency_hz": rec.frequency_hz,
-                    "source": rec.source_sdr or "rf",
+                    "frequency_hz": rec.frequency_hz if rec.source_sdr == "rf" else None,
+                    "source": rec.source_sdr or "unknown",
                 })
     return {"packets": packets, "total": total, "page": page, "limit": limit}
 
@@ -280,14 +284,15 @@ def export_aprs(
     for rec in rows:
         for line in (rec.transcript or "").splitlines():
             p = _parse_packet(line)
-            if not p:
+            if not p or p["latitude"] is None:
                 continue
             cs = p["callsign"]
             if cs not in stations:
                 stations[cs] = {
                     **p,
+                    "source": rec.source_sdr or "unknown",
                     "last_heard": rec.timestamp.isoformat() if rec.timestamp else None,
-                    "frequency_hz": rec.frequency_hz,
+                    "frequency_hz": rec.frequency_hz if rec.source_sdr == "rf" else None,
                 }
 
     if format == "geojson":
@@ -300,6 +305,7 @@ def export_aprs(
                 "geometry": {"type": "Point", "coordinates": [s["longitude"], s["latitude"]]},
                 "properties": {
                     "callsign": cs,
+                    "source": s["source"],
                     "last_heard": s.get("last_heard"),
                     "comment": s.get("comment"),
                     "speed_kt": s.get("speed_kt"),
@@ -319,7 +325,7 @@ def export_aprs(
     buf = _io.StringIO()
     writer = _csv.writer(buf)
     writer.writerow(["callsign", "latitude", "longitude", "last_heard", "comment",
-                      "speed_kt", "altitude_ft", "frequency_hz"])
+                      "speed_kt", "altitude_ft", "frequency_hz", "source"])
     for cs, s in stations.items():
         writer.writerow([
             cs,
@@ -330,6 +336,7 @@ def export_aprs(
             s.get("speed_kt", ""),
             s.get("altitude_ft", ""),
             s.get("frequency_hz", ""),
+            s["source"],
         ])
     return StreamingResponse(
         _io.BytesIO(buf.getvalue().encode()),

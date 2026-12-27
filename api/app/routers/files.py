@@ -7,15 +7,16 @@ from typing import Optional, List
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse, FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import desc, func, or_, text as sql_text
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import CallsignInfo, Recording, Repeater
 from ..services.known_freqs import classify_frequency_group, frequency_group_label
-from ..services.tagging import extract_callsign_tags, is_no_speech_transcript, normalize_callsign, parse_ai_tags
-from ..services.transcription import queue_retranscription
+from ..services.transcript_status import has_transcript_sql, transcript_status as _transcript_status
+from ..services.tagging import extract_callsign_tags, normalize_callsign, parse_ai_tags
+from ..services.transcription import queue_retranscription, unlink_artifact
 
 router = APIRouter()
 
@@ -33,6 +34,10 @@ class BulkDeleteRequest(BaseModel):
 
 
 class BulkDeleteFilteredRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, str_min_length=1)
+    tag: Optional[str] = None
+    repeater: Optional[str] = None
+    expected_count: Optional[int] = Field(default=None, ge=1)
     mode: Optional[str] = None
     frequency_min: Optional[float] = None
     frequency_max: Optional[float] = None
@@ -88,22 +93,6 @@ def _frequency_group_fields(
     }
 
 
-_FAILED_MARKERS = frozenset({
-    "ACARS_DECODE_FAILED", "PAGER_DECODE_FAILED", "EAS_NO_ALERT", "VDL2_DECODE_FAILED",
-    "[no transcribable audio]",
-})
-
-def _transcript_status(r) -> str:
-    text = (r.transcript or "").strip()
-    if (text and not is_no_speech_transcript(text)
-            and text != "[no decodable cw]"
-            and text not in _FAILED_MARKERS):
-        return "yes"
-    if r.transcript is None and r.mode in ("voice", "cw"):
-        return "pending"
-    return "no"
-
-
 def _apply_recording_filters(
     query,
     mode: Optional[str] = None,
@@ -156,11 +145,9 @@ def _apply_recording_filters(
     if duration_max is not None:
         query = query.filter(Recording.duration_seconds <= duration_max)
 
-    transcript_len = func.length(func.trim(func.coalesce(Recording.transcript, "")))
-    if has_transcript is True:
-        query = query.filter(transcript_len > 0)
-    elif has_transcript is False:
-        query = query.filter(transcript_len == 0)
+    if has_transcript is not None:
+        present = has_transcript_sql(Recording.transcript)
+        query = query.filter(present if has_transcript else ~present)
 
     if transcript_pending is True:
         query = query.filter(
@@ -181,6 +168,20 @@ def _apply_tag_filter(query, tag: Optional[str]):
     # ai_tags is JSONB — cast to text for ILIKE compatibility
     from sqlalchemy import String as _StrType
     query = query.filter(Recording.ai_tags.cast(_StrType).ilike(f'%"{cleaned}"%'))
+    return query
+
+
+def _browse_scope(query, mode, callsign, tag, repeater):
+    if not mode and not callsign:
+        query = query.filter(Recording.mode != "aprs")
+    query = _apply_tag_filter(query, tag)
+
+    if repeater:
+        query = (
+            query
+            .join(Repeater, Recording.repeater_id == Repeater.id)
+            .filter(Repeater.callsign.ilike(f"%{repeater.strip().upper()}%"))
+        )
     return query
 
 
@@ -220,17 +221,7 @@ def browse_files(
         has_transcript=has_transcript,
         transcript_pending=transcript_pending,
     )
-    if not mode and not callsign:
-        query = query.filter(Recording.mode != "aprs")
-    query = _apply_tag_filter(query, tag)
-
-    if repeater:
-        query = (
-            query
-            .join(Repeater, Recording.repeater_id == Repeater.id)
-            .filter(Repeater.callsign.ilike(f"%{repeater.strip().upper()}%"))
-        )
-
+    query = _browse_scope(query, mode, callsign, tag, repeater)
     total = query.count()
     recordings = (
         query.order_by(desc(Recording.timestamp))
@@ -253,7 +244,7 @@ def browse_files(
                 **_frequency_group_fields(r.frequency_hz, r.frequency_label, r.mode, r.repeater_id),
                 "timestamp": r.timestamp.isoformat() if r.timestamp else None,
                 "duration_seconds": r.duration_seconds,
-                "has_transcript": bool((r.transcript or "").strip()),
+                "has_transcript": _transcript_status(r) == "yes",
                 "transcript_status": _transcript_status(r),
                 "signal_db": r.signal_db,
                 "source_sdr": getattr(r, "source_sdr", None),
@@ -463,7 +454,7 @@ def get_related_recordings(file_id: int, db: Session = Depends(get_db)):
                 **_frequency_group_fields(r.frequency_hz, r.frequency_label, r.mode, r.repeater_id),
                 "timestamp": r.timestamp.isoformat() if r.timestamp else None,
                 "duration_seconds": r.duration_seconds,
-                "has_transcript": bool((r.transcript or "").strip()),
+                "has_transcript": _transcript_status(r) == "yes",
                 "transcript_status": _transcript_status(r),
                 "callsign_tags": cs_tags,
                 "ai_tags": ai_tags_list,
@@ -608,7 +599,7 @@ def retranscribe_recording(file_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail="No audio file — cannot re-transcribe")
     if recording.text_path and os.path.exists(recording.text_path):
         try:
-            os.remove(recording.text_path)
+            unlink_artifact(recording.text_path)
         except OSError:
             pass
     recording.transcript = None
@@ -714,7 +705,7 @@ def _delete_recording_files(recording: Recording):
     ]:
         if path:
             try:
-                os.remove(path)
+                unlink_artifact(path)
             except OSError:
                 pass
 
@@ -746,6 +737,7 @@ def bulk_delete_files(body: BulkDeleteRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/bulk-delete-filtered")
+@router.post("/bulk-delete-browse")
 def bulk_delete_filtered_files(
     body: BulkDeleteFilteredRequest,
     db: Session = Depends(get_db),
@@ -754,6 +746,8 @@ def bulk_delete_filtered_files(
     _validate_mode(body.mode)
     _validate_duration_bounds(body.duration_min, body.duration_max)
 
+    if body.callsign and not normalize_callsign(body.callsign):
+        raise HTTPException(status_code=422, detail="Invalid callsign filter")
     has_any_filter = any(
         [
             body.mode is not None,
@@ -761,12 +755,14 @@ def bulk_delete_filtered_files(
             body.frequency_max is not None,
             body.q is not None,
             body.callsign is not None,
+            body.tag is not None,
+            body.repeater is not None,
             body.date_from is not None,
             body.date_to is not None,
             body.duration_min is not None,
             body.duration_max is not None,
             body.has_transcript is not None,
-            body.transcript_pending is not None,
+            body.transcript_pending is True,
         ]
     )
     if not has_any_filter:
@@ -789,11 +785,14 @@ def bulk_delete_filtered_files(
         has_transcript=body.has_transcript,
         transcript_pending=body.transcript_pending,
     )
+    query = _browse_scope(query, body.mode, body.callsign, body.tag, body.repeater)
+    if body.dry_run:
+        return {"matched": query.count(), "deleted": 0}
     recordings = query.all()
     matched = len(recordings)
 
-    if body.dry_run:
-        return {"matched": matched, "deleted": 0}
+    if body.expected_count is not None and matched != body.expected_count:
+        raise HTTPException(status_code=409, detail="Results changed. Refresh and confirm again.")
 
     for recording in recordings:
         _delete_recording_files(recording)

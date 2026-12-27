@@ -128,7 +128,8 @@ function BrowsePage() {
   const queryClient = useQueryClient();
 
   const { data: tagList } = useQuery({
-    queryKey: ["tags"],
+    queryKey: ["tags-list"],
+    enabled: viewMode === "browse",
     queryFn: listTags,
     staleTime: 120_000,
   });
@@ -220,6 +221,7 @@ function BrowsePage() {
     durationMin !== undefined ||
     durationMax !== undefined ||
     hasTranscript !== undefined ||
+    transcriptPending === true ||
     dateFrom !== "" ||
     dateTo !== "";
 
@@ -271,55 +273,38 @@ function BrowsePage() {
     savePresets(updated);
   };
 
-  const { data, isLoading, error } = useQuery({
-    queryKey: [
-      "files",
-      mode,
-      frequencyMinInput,
-      frequencyMaxInput,
-      transcriptQuery,
-      callsignQuery,
-      tagQuery,
-      repeaterQuery,
-      durationMinInput,
-      durationMaxInput,
-      transcriptFilter,
-      dateFrom,
-      dateTo,
-      page,
-    ],
-    queryFn: () =>
-      browseFiles({
-        mode: mode || undefined,
-        frequency_min: frequencyMin,
-        frequency_max: frequencyMax,
-        q: transcriptSearch,
-        callsign,
-        tag,
-        repeater,
-        duration_min: durationMin,
-        duration_max: durationMax,
-        has_transcript: hasTranscript,
-        transcript_pending: transcriptPending,
-        date_from: dateFrom || undefined,
-        date_to: dateTo || undefined,
-        page,
-        limit: 50,
-      }),
+  const browseFilters = {
+    mode: mode || undefined,
+    frequency_min: frequencyMin,
+    frequency_max: frequencyMax,
+    q: transcriptSearch,
+    callsign,
+    tag,
+    repeater,
+    duration_min: durationMin,
+    duration_max: durationMax,
+    has_transcript: hasTranscript,
+    transcript_pending: transcriptPending,
+    date_from: dateFrom || undefined,
+    date_to: dateTo || undefined,
+  };
+  const browseParams: BrowseParams = {
+    ...browseFilters,
+    page,
+    limit: 50,
+  };
+  const { data, isLoading, isPlaceholderData, error, refetch } = useQuery({
+    queryKey: ["files", browseParams],
+    queryFn: ({ signal }) => browseFiles(browseParams, signal),
+    enabled: viewMode === "browse",
     refetchInterval: 60_000,
     placeholderData: keepPreviousData,
   });
 
-  // Text search query (for search mode)
   const searchResults = useQuery({
     queryKey: ["text-search", submittedSearch, mode],
-    queryFn: () =>
-      searchText({
-        q: submittedSearch,
-        mode: mode || undefined,
-      }),
+    queryFn: ({ signal }) => searchText({ q: submittedSearch, mode: mode || undefined }, signal),
     enabled: viewMode === "search" && submittedSearch.length > 0,
-    placeholderData: keepPreviousData,
   });
 
   const toggleSelect = (id: number) => {
@@ -378,25 +363,21 @@ function BrowsePage() {
   };
 
   const handleFilteredDelete = async () => {
-    if (!hasActiveFilters) return;
+    if (!hasActiveFilters || isPlaceholderData || error || !filteredTotal) return;
     setDeleting(true);
     setActionMessage(null);
     try {
       const result = await bulkDeleteFilteredFiles({
-        mode: mode ? (mode as "cw" | "voice") : undefined,
-        frequency_min: frequencyMin,
-        frequency_max: frequencyMax,
-        q: transcriptSearch,
-        callsign,
-        duration_min: durationMin,
-        duration_max: durationMax,
-        has_transcript: hasTranscript,
-        transcript_pending: transcriptPending,
+        ...browseFilters,
+        expected_count: filteredTotal,
       });
       setSelected(new Set());
       setPage(1);
       queryClient.invalidateQueries({ queryKey: ["files"] });
       setActionMessage(`Deleted ${result.deleted} filtered recordings.`);
+    } catch {
+      setActionMessage("Could not confirm deletion. Refresh and check the matching recordings.");
+      void refetch();
     } finally {
       setDeleting(false);
       setConfirmDelete(null);
@@ -628,12 +609,6 @@ function BrowsePage() {
     );
   };
 
-  if (error) {
-    return (
-      <div className="text-red-400">Failed to load recordings: {String(error)}</div>
-    );
-  }
-
   return (
     <div>
       {/* Confirm dialog */}
@@ -746,12 +721,13 @@ function BrowsePage() {
           </form>
 
           {searchResults.isLoading && (
-            <div className="text-center py-8">Searching...</div>
+            <div role="status" className="text-center py-8">Searching...</div>
           )}
 
           {searchResults.error && (
-            <div className="text-red-400 mb-4">
-              Search failed: {String(searchResults.error)}
+            <div role="alert" className="text-red-400 mb-4">
+              Search failed: {String(searchResults.error)}{" "}
+              <button className="underline" onClick={() => searchResults.refetch()}>Retry</button>
             </div>
           )}
 
@@ -843,7 +819,7 @@ function BrowsePage() {
               Delete {selected.size} selected
             </button>
           )}
-          {hasActiveFilters && filteredTotal > 0 && (
+          {hasActiveFilters && !isPlaceholderData && !error && filteredTotal > 0 && (
             <button
               onClick={() => setConfirmDelete("filtered")}
               className="px-3 py-2 bg-red-700 rounded text-sm font-medium hover:bg-red-600"
@@ -1135,6 +1111,18 @@ function BrowsePage() {
         </div>
       )}
 
+      {error && (
+        <div role="alert" className="mb-4 text-red-400">
+          Failed to load recordings: {String(error)}{" "}
+          <button className="underline" onClick={() => refetch()}>Retry</button>
+        </div>
+      )}
+      {isPlaceholderData && (
+        <div role="status" className="mb-4 text-sm text-gray-400">
+          Updating recordings… Showing previous results.
+        </div>
+      )}
+
       {pageItems.length > 0 && (
         <div className="mb-4 rounded-lg border border-gray-700 bg-gray-800/80 p-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1192,9 +1180,8 @@ function BrowsePage() {
         </div>
       )}
 
-      {isLoading ? (
-        <div className="text-center py-8">Loading...</div>
-      ) : (
+      {isLoading && <div role="status" className="text-center py-8">Loading...</div>}
+      {data && (
         <>
           <div className="bg-gray-800 rounded-lg overflow-hidden sticky-table">
             <table className="w-full">
@@ -1258,7 +1245,7 @@ function BrowsePage() {
             </table>
           </div>
 
-          {data && data.total > data.limit && (
+          {!isPlaceholderData && data.total > data.limit && (
             <div className="flex items-center justify-between mt-4 pagination">
               <div className="text-sm text-gray-400">
                 Showing {(page - 1) * data.limit + 1} -{" "}

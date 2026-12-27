@@ -2,10 +2,10 @@ import { lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import Layout from "./components/Layout/Layout";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import BrowsePage from "./pages/BrowsePage";
-import PlayerPage from "./pages/PlayerPage";
 
-// Lazy-loaded pages (heavy deps: Leaflet, Recharts, SVG rendering)
+// Load page dependencies (including WaveSurfer) only on their routes.
+const BrowsePage = lazy(() => import("./pages/BrowsePage"));
+const PlayerPage = lazy(() => import("./pages/PlayerPage"));
 const MapPage = lazy(() => import("./pages/MapPage"));
 const SpotsPage = lazy(() => import("./pages/SpotsPage"));
 const WaterfallPage = lazy(() => import("./pages/WaterfallPage"));
@@ -55,8 +55,8 @@ function App() {
         <Routes>
           <Route path="/" element={<Layout />}>
             <Route index element={<LazyPage Component={DashboardPage} />} />
-            <Route path="browse" element={<ErrorBoundary><BrowsePage /></ErrorBoundary>} />
-            <Route path="player/:id" element={<ErrorBoundary><PlayerPage /></ErrorBoundary>} />
+            <Route path="browse" element={<LazyPage Component={BrowsePage} />} />
+            <Route path="player/:id" element={<LazyPage Component={PlayerPage} />} />
             <Route path="search" element={<Navigate to="/browse?view=search" replace />} />
             <Route path="repeaters" element={<Navigate to="/frequencies?tab=repeaters" replace />} />
             <Route path="map" element={<LazyPage Component={MapPage} />} />

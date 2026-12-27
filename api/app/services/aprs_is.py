@@ -19,7 +19,7 @@ from datetime import datetime
 from ..database import SessionLocal
 from ..models import Recording
 from .alerting import check_alerts
-from .metrics import aprs_is_packets_indexed, aprs_is_connected, aprs_packets_indexed
+from .metrics import aprs_is_packets_indexed, aprs_is_connected
 from .known_freqs import classify_frequency_group, frequency_group_label
 from .tagging import dump_ai_tags, extract_callsign_tags
 
@@ -97,7 +97,6 @@ def _store_packet(packet_line: str, timestamp: datetime):
             pass
 
         aprs_is_packets_indexed.inc()
-        aprs_packets_indexed.inc()
         return True
     except Exception as e:
         db.rollback()
