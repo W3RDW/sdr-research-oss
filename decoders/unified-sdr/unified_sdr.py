@@ -161,6 +161,16 @@ def clean_up_after_crash():
     never touch each other's files, and the age limit (with a minute's allowance
     for clock skew) protects files this run is still writing.
     """
+    if AUDIO_SPOOL is not None:
+        # Staged recordings already clean their own local parts at startup.
+        # On NFS a long readdir can block a rename in the same directory,
+        # including the publisher's first WAV. Retries overwrite their own
+        # remote part by exact name. Never walk the archive for these.
+        try:
+            os.makedirs(DET_DIR, exist_ok=True)
+        except OSError as exc:
+            print(f"[STATUS] Cannot prepare detections: {type(exc).__name__}", flush=True)
+        return
     for directory in (DET_DIR, VOICE_DIR, CW_DIR, PAGER_DIR):
         try:
             os.makedirs(directory, exist_ok=True)

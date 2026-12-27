@@ -28,3 +28,9 @@ The voice worker uses Whisper by default. Set `TRANSCRIPTION_BASE_URL` to the lo
 Set `WORKER_HEARTBEAT_PATH` on the CW, voice and SSTV workers to a writable, container-local file. Its modification time tracks loop progress, including quiet scans. Set liveness thresholds longer than the slowest allowed inference or image decode. A fresh loop alone cannot prove that its dependencies are working. Track transport errors, backlog age and successful results as well.
 
 See the [watchdog](../watchdog/README.md) for restart limits. Use synthetic signals and a mock adapter before deployment. Verify deployed ConfigMap scripts and image digests, then check fresh sample heartbeats and newly indexed artifacts per band without opening private audio.
+
+## Slow CW directory scans
+
+Staged receivers clean up incomplete local files on startup. They skip shared archive listings, because an NFS directory read can delay the rename that publishes a completed clip. A retry copies over its own destination part. Losing the pod before delivery can leave an incomplete remote part, which is ignored by the decoder and indexer.
+
+The CW worker reads the audio directory incrementally and checks matching text files individually. Unseen clips from the past hour take priority as their directory entries arrive. Each pass also checks up to 64 older or previously completed clips for late delivery or manual retries. Progress during a scan means directory entries are arriving. Check published clips, completed decodes and indexed results separately.
