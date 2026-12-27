@@ -117,13 +117,17 @@ CW_DIR         = "/data/audio/cw"
 PAGER_DIR      = "/data/audio/pager"
 DET_DIR        = "/data/detections"
 HEARTBEAT_PATH = os.path.join(DET_DIR, f"sdr_heartbeat_{CAPTURE_ID}.json")
+# Health probes read this pod-local copy, so slow shared storage alone cannot get
+# a working receiver killed. /dev/shm is memory-backed.
+LOCAL_HEARTBEAT_PATH = os.getenv("LOCAL_HEARTBEAT_PATH", "/dev/shm/sdr_heartbeat.json")
+PROCESS_START  = time.time()
 CAPTURE_SOURCE = os.getenv("CAPTURE_SOURCE", CAPTURE_ID)
 CAPTURE_DEVICE_SERIAL = os.getenv("CAPTURE_DEVICE_SERIAL", "")
 FIXED_MONITOR_ENABLED = os.getenv("FIXED_MONITOR_ENABLED", "true").lower() == "true"
 
 
-def remove_stale_parts(directory, suffix, attempts=3, delay_sec=0.5):
-    """Delete orphaned in-progress files; never let cleanup stop capture.
+def remove_stale_parts(directory, suffix, before, attempts=3, delay_sec=0.5):
+    """Delete in-progress files last written before `before`; never stop capture.
 
     Listing a network share can fail transiently (e.g. EREMOTEIO on the first
     NFS readdir after an idle period) and succeed on an immediate retry.
@@ -140,18 +144,67 @@ def remove_stale_parts(directory, suffix, attempts=3, delay_sec=0.5):
             time.sleep(delay_sec)
     for name in names:
         if name.endswith(suffix):
+            path = os.path.join(directory, name)
             try:
-                os.remove(os.path.join(directory, name))
+                if os.path.getmtime(path) < before:
+                    os.remove(path)
             except OSError:
                 pass
 
 
+def clean_up_after_crash():
+    """Clear this capture's own orphaned in-progress files from a prior crash.
+
+    Runs in the background: listing a large directory on a busy share can take
+    minutes, and doing it before capture started got the pod killed by its
+    liveness probe every time. The suffix is capture-scoped so parallel captures
+    never touch each other's files, and the age limit (with a minute's allowance
+    for clock skew) protects files this run is still writing.
+    """
+    for directory in (VOICE_DIR, CW_DIR, PAGER_DIR, DET_DIR):
+        remove_stale_parts(directory, f".{CAPTURE_ID}.part", PROCESS_START - 60)
+
+
+def write_json(path, payload, indent=None):
+    """Replace a JSON file atomically."""
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(payload, f, indent=indent)
+    os.replace(tmp, path)
+
+
+class SharedStatusWriter(threading.Thread):
+    """Write status files to shared storage without blocking the caller.
+
+    Only the newest payload per file is kept, so a stalled share delays updates
+    instead of queueing them or stopping the detector and health threads.
+    """
+
+    def __init__(self):
+        super().__init__(daemon=True, name="SharedStatusWriter")
+        self._pending = {}
+        self._wake = threading.Condition()
+
+    def publish(self, path, payload):
+        with self._wake:
+            self._pending[path] = payload
+            self._wake.notify()
+
+    def run(self):
+        while True:
+            with self._wake:
+                while not self._pending:
+                    self._wake.wait()
+                batch, self._pending = self._pending, {}
+            for path, payload in batch.items():
+                try:
+                    write_json(path, payload, indent=2)
+                except Exception as e:
+                    print(f"[STATUS] Write error: {e}", flush=True)
+
+
 for d in (VOICE_DIR, CW_DIR, PAGER_DIR, DET_DIR):
     os.makedirs(d, exist_ok=True)
-    # Clear this capture's own orphaned in-progress files from a prior crash.
-    # The suffix is capture-scoped so parallel captures never touch each
-    # other's live .part files.
-    remove_stale_parts(d, f".{CAPTURE_ID}.part")
 
 # Frequency-based output routing — directs recordings to mode-specific
 # subdirectories so downstream decoders process only relevant files.
@@ -876,9 +929,10 @@ class UnifiedSDR(gr.top_block):
 # FFT energy detector (background thread)
 # ---------------------------------------------------------------------------
 class FFTDetector(threading.Thread):
-    def __init__(self, tb):
+    def __init__(self, tb, status_writer):
         super().__init__(daemon=True)
         self.tb = tb
+        self.status_writer = status_writer
         self.detections = []
         # freq_hz -> blocklist expiry time (noise guard)
         self.noise_blocklist = {}
@@ -1039,14 +1093,8 @@ class FFTDetector(threading.Thread):
             "timestamp": time.time(),
             "detections": self.detections
         }
-        path = os.path.join(DET_DIR, f"detections_{CAPTURE_ID}.json")
-        tmp = path + ".tmp"
-        try:
-            with open(tmp, "w") as f:
-                json.dump(out, f, indent=2)
-            os.replace(tmp, path)
-        except Exception as e:
-            print(f"[FFT] Write error: {e}", flush=True)
+        self.status_writer.publish(
+            os.path.join(DET_DIR, f"detections_{CAPTURE_ID}.json"), out)
 
 # ---------------------------------------------------------------------------
 # Scan scheduler (background thread)
@@ -1207,10 +1255,11 @@ class SatWindowMonitor(threading.Thread):
 # RF power monitor (background thread — logs noise floor for squelch tuning)
 # ---------------------------------------------------------------------------
 class RFPowerMonitor(threading.Thread):
-    def __init__(self, tb, workers):
+    def __init__(self, tb, workers, status_writer):
         super().__init__(daemon=True)
         self.tb = tb
         self.workers = workers
+        self.status_writer = status_writer
 
     def run(self):
         time.sleep(3)  # let flowgraph settle
@@ -1219,8 +1268,10 @@ class RFPowerMonitor(threading.Thread):
                 sample_timestamp, sample_age, error = self.tb.capture_health.snapshot(self.workers)
                 if error:
                     print(f"[HEALTH] {error}; exiting for receiver restart", flush=True)
+                    # Only the local copy: touching the shared one could block
+                    # this exit on a storage stall, and it goes stale by itself.
                     try:
-                        os.remove(HEARTBEAT_PATH)
+                        os.remove(LOCAL_HEARTBEAT_PATH)
                     except FileNotFoundError:
                         pass
                     os._exit(1)
@@ -1231,11 +1282,8 @@ class RFPowerMonitor(threading.Thread):
                     "center_freq_hz": self.tb.get_center_hz(),
                     "fixed_monitor_hz": self.tb.fixed_freq,
                 }
-                hb_tmp = HEARTBEAT_PATH + ".tmp"
-                with open(hb_tmp, "w") as f:
-                    json.dump(heartbeat, f)
-                os.replace(hb_tmp, HEARTBEAT_PATH)
-                # Avoid SDR lockups from blocking probe reads; heartbeat drives health checks.
+                write_json(LOCAL_HEARTBEAT_PATH, heartbeat)
+                self.status_writer.publish(HEARTBEAT_PATH, heartbeat)
                 print(f"[HEARTBEAT] {CAPTURE_ID} center={self.tb.get_center_hz()/1e6:.3f} MHz", flush=True)
             except Exception as e:
                 print(f"[HEARTBEAT] error: {e}", flush=True)
@@ -1262,18 +1310,28 @@ def main():
     print(f"  Scan centers:   {[f'{c/1e6:.1f}' for c in SCAN_CENTERS]} MHz", flush=True)
     print("=" * 60, flush=True)
 
+    # /dev/shm outlives a container restart, so drop the previous run's heartbeat.
+    try:
+        os.remove(LOCAL_HEARTBEAT_PATH)
+    except FileNotFoundError:
+        pass
+
     tb = UnifiedSDR()
 
     tb.start()
     print("[MAIN] Flowgraph running — starting detector threads", flush=True)
 
-    fft_det = FFTDetector(tb)
+    threading.Thread(target=clean_up_after_crash, daemon=True).start()
+    status_writer = SharedStatusWriter()
+    status_writer.start()
+
+    fft_det = FFTDetector(tb, status_writer)
     fft_det.start()
 
     scanner = ScanScheduler(tb)
     scanner.start()
 
-    rf_mon = RFPowerMonitor(tb, [fft_det, scanner])
+    rf_mon = RFPowerMonitor(tb, [fft_det, scanner, status_writer], status_writer)
     rf_mon.start()
 
     if AUTO_SQUELCH:

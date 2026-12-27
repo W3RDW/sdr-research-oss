@@ -2,7 +2,9 @@
 
 import ast
 import errno
+import json
 import os
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +20,8 @@ VOICE = ROOT / "decoders/voice/transcribe.py"
 def _load(path, *names, **scope):
     """Load functions only; the scripts need GNU Radio / Whisper to import."""
     tree = ast.parse(path.read_text())
-    body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    body = [n for n in tree.body
+            if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names]
     assert {n.name for n in body} == set(names)
     exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), scope)  # noqa: S102
     return scope
@@ -39,7 +42,7 @@ def test_capture_startup_retries_then_removes_only_its_own_parts(tmp_path):
     clock = Mock()
     scope = _load(CAPTURE, "remove_stale_parts", os=_fake_os(listdir), time=clock)
 
-    scope["remove_stale_parts"](str(tmp_path), ".2m.part")
+    scope["remove_stale_parts"](str(tmp_path), ".2m.part", time.time() + 60)
 
     assert sorted(p.name for p in tmp_path.iterdir()) == ["b.wav.hf.part", "c.wav"]
     clock.sleep.assert_called_once()
@@ -49,13 +52,69 @@ def test_capture_startup_survives_unlistable_directory():
     listdir = Mock(side_effect=_remote_io_error())
     scope = _load(CAPTURE, "remove_stale_parts", os=_fake_os(listdir), time=Mock())
 
-    scope["remove_stale_parts"]("/data/audio/voice", ".2m.part")
+    scope["remove_stale_parts"]("/data/audio/voice", ".2m.part", 0)
 
     assert listdir.call_count == 3
 
 
-def test_capture_startup_never_lists_a_directory_unguarded():
-    """The original crash was a bare module-level os.listdir."""
+def test_cleanup_keeps_files_this_run_is_still_writing(tmp_path):
+    old, live = tmp_path / "old.wav.2m.part", tmp_path / "live.wav.2m.part"
+    for path, mtime in ((old, 1000), (live, 3000)):
+        path.touch()
+        os.utime(path, (mtime, mtime))
+    scope = _load(CAPTURE, "remove_stale_parts", os=os, time=Mock())
+
+    scope["remove_stale_parts"](str(tmp_path), ".2m.part", 2000)
+
+    assert [p.name for p in tmp_path.iterdir()] == ["live.wav.2m.part"]
+
+
+def _status_writer(**overrides):
+    scope = _load(CAPTURE, "write_json", "SharedStatusWriter",
+                  threading=threading, json=json, os=os)
+    scope.update(overrides)
+    return scope["SharedStatusWriter"]()
+
+
+def test_stalled_share_does_not_block_callers_and_keeps_only_newest():
+    stalled, release, third = threading.Event(), threading.Event(), threading.Event()
+    written = []
+
+    def slow_write(path, payload, indent=None):
+        stalled.set()
+        assert release.wait(5)
+        written.append(payload)
+        if payload == 3:
+            third.set()
+
+    writer = _status_writer(write_json=slow_write)
+    writer.start()
+    writer.publish("/data/x.json", 1)
+    assert stalled.wait(5)
+    started = time.monotonic()
+    writer.publish("/data/x.json", 2)
+    writer.publish("/data/x.json", 3)
+    assert time.monotonic() - started < 1
+    release.set()
+    assert third.wait(5)
+    assert written == [1, 3]
+
+
+def test_status_writer_survives_write_errors(tmp_path):
+    writer = _status_writer()
+    writer.start()
+    writer.publish(str(tmp_path / "missing" / "x.json"), {})
+    target = tmp_path / "ok.json"
+    writer.publish(str(target), {"timestamp": 5})
+    deadline = time.monotonic() + 5
+    while not target.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert json.loads(target.read_text()) == {"timestamp": 5}
+    assert writer.is_alive()
+
+
+def test_capture_startup_does_not_wait_for_directory_listings():
+    """Listing a busy share before capture starts outlasts the liveness probe."""
     module_level = [
         n for n in ast.parse(CAPTURE.read_text()).body
         if not isinstance(n, (ast.FunctionDef, ast.ClassDef))
@@ -64,8 +123,10 @@ def test_capture_startup_never_lists_a_directory_unguarded():
         ast.unparse(n.func) for stmt in module_level for n in ast.walk(stmt)
         if isinstance(n, ast.Call)
     ]
-    assert "remove_stale_parts" in calls
-    assert "os.listdir" not in calls
+    assert not {"os.listdir", "remove_stale_parts", "clean_up_after_crash"} & set(calls)
+    main = next(n for n in ast.parse(CAPTURE.read_text()).body
+                if isinstance(n, ast.FunctionDef) and n.name == "main")
+    assert "threading.Thread(target=clean_up_after_crash, daemon=True).start()" in ast.unparse(main)
 
 
 @pytest.mark.parametrize("failures,expected", [(0, 1), (1, 1), (3, 0)])

@@ -62,11 +62,11 @@ def test_watchdog_exits_process_and_removes_stale_heartbeat(tmp_path):
     script = (
         "import os, threading\nfrom types import SimpleNamespace\n"
         "time = SimpleNamespace(sleep=lambda _: None)\n"
-        f"HEARTBEAT_PATH = {str(heartbeat)!r}\n"
+        f"LOCAL_HEARTBEAT_PATH = {str(heartbeat)!r}\n"
         + ast.unparse(cls)
         + "\ntb = SimpleNamespace(capture_health=SimpleNamespace("
         "snapshot=lambda _: (1000, 46, 'No fresh FFT samples for 46.0s')))\n"
-        "RFPowerMonitor(tb, []).run()\n"
+        "RFPowerMonitor(tb, [], None).run()\n"
     )
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=5)
     assert result.returncode == 1
