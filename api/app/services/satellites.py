@@ -17,8 +17,9 @@ from ..config import settings
 
 HAM_SATELLITES = [
     {"norad_id": 25544, "name": "ISS (ZARYA)", "frequencies": [
-        {"mhz": 145.800, "mode": "FM Voice/APRS", "direction": "downlink"},
-        {"mhz": 437.800, "mode": "SSTV", "direction": "downlink"},
+        {"mhz": 145.800, "mode": "FM Voice/SSTV", "direction": "downlink"},
+        {"mhz": 145.825, "mode": "APRS", "direction": "downlink"},
+        {"mhz": 437.800, "mode": "FM Downlink", "direction": "downlink"},
     ]},
     {"norad_id": 25338, "name": "NOAA-15", "frequencies": [
         {"mhz": 137.620, "mode": "APT", "direction": "downlink"},

@@ -47,3 +47,18 @@ def queue_retranscription(audio_path: str, text_base_path: str, mode: Optional[s
         marker.write("retry\n")
     os.replace(tmp_path, marker_path)
     return marker_path
+
+
+def unlink_artifact(path: str):
+    """Remove companion metadata only when its primary artifact is gone."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    stem, ext = os.path.splitext(path)
+    suffix = {".txt": ".asr.json", ".wav": ".capture.json"}.get(ext)
+    if suffix:
+        try:
+            os.remove(stem + suffix)
+        except FileNotFoundError:
+            pass

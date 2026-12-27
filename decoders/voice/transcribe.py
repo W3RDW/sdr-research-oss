@@ -1,9 +1,19 @@
+"""Transcribe voice and pager WAVs with local Whisper or a local Nemotron adapter."""
+
+import hashlib
+import http.client
 import io
+import ipaddress
+import json
 import os
 import re
+import socket
+import ssl
 import time
+import uuid
 import wave
-from faster_whisper import WhisperModel
+from functools import lru_cache
+from urllib.parse import urlsplit
 
 AUDIO_DIRS = tuple(
     path.strip()
@@ -14,15 +24,28 @@ AUDIO_DIRS = tuple(
     if path.strip()
 )
 TEXT_DIR = "/data/text/voice"
+# Existing adapter deployments only set TRANSCRIPTION_BASE_URL (ending in /v1).
+BASE_URL = os.getenv("TRANSCRIPTION_BASE_URL", "").strip().rstrip("/")
+BACKEND = os.getenv("TRANSCRIBE_BACKEND", "nemotron" if BASE_URL else "whisper").lower()
+API_KEY = os.getenv("TRANSCRIPTION_API_KEY", "").strip()
+API_TIMEOUT = int(os.getenv("TRANSCRIPTION_TIMEOUT_SEC", "3600"))
+RETRY_SEC = int(os.getenv("TRANSCRIPTION_RETRY_SEC", "300"))
+NEMOTRON_MODEL = os.getenv("TRANSCRIPTION_MODEL", "nemotron-transcribe")
+FALLBACK_WHISPER = os.getenv("NEMOTRON_FALLBACK_WHISPER", "false").lower() in ("1", "true", "yes", "on")
 MODEL_NAME = os.getenv("WHISPER_MODEL", "small")
 WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "cuda")
-WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "float16")
+WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "int8" if WHISPER_DEVICE == "cpu" else "float16")
 WHISPER_ENFORCE_GPU = os.getenv("WHISPER_ENFORCE_GPU", "true").lower() in ("1", "true", "yes", "on")
 MIN_FILE_AGE_SEC = int(os.getenv("MIN_FILE_AGE_SEC", "120"))
 MIN_STABLE_SEC = int(os.getenv("MIN_STABLE_SEC", "30"))
 CHUNK_SEC = int(os.getenv("CHUNK_SEC", "30"))
 RETRY_EMPTY_TRANSCRIPTS = os.getenv("RETRY_EMPTY_TRANSCRIPTS", "true").lower() in ("1", "true", "yes", "on")
 RETRY_SUFFIX = ".retry"
+if BACKEND not in ("whisper", "nemotron") or (BACKEND == "nemotron" and not BASE_URL):
+    raise ValueError("Set TRANSCRIBE_BACKEND to whisper or nemotron (requires TRANSCRIPTION_BASE_URL)")
+if min(CHUNK_SEC, API_TIMEOUT, RETRY_SEC) <= 0:
+    raise ValueError("Chunk, timeout and retry intervals must be positive")
+
 # Whisper segment-level noise rejection. Raise no_speech_threshold to discard
 # more uncertain segments; lower compression_ratio_threshold to drop repetitive
 # hallucinated output.
@@ -35,39 +58,35 @@ LOG_PROB_THRESHOLD = float(os.getenv("LOG_PROB_THRESHOLD", "-1.0"))
 _HALLUCINATION_RE = re.compile(
     r"^\s*(?:"
     r"[^\w]+"                                            # only punctuation / symbols
-    r"|thanks?\s+(?:for\s+)?(?:watching|listening)\.?"  # sign-off filler
-    r"|(?:thank\s+you|bye|goodbye|see\s+you)\.?"        # common filler
+    r"|(?:thanks?|thank you)\s+(?:for\s+)?(?:watching|listening)[.!?]?"  # sign-off filler
+    r"|(?:thank\s+you|bye|goodbye|see\s+you)[.!?]?"        # common filler
     r"|\[(?:music|applause|laughter|silence|noise|inaudible)[^\]]*\]"  # sound tags
     r")\s*$",
     re.IGNORECASE,
 )
 
-for audio_dir in AUDIO_DIRS:
-    os.makedirs(audio_dir, exist_ok=True)
-os.makedirs(TEXT_DIR, exist_ok=True)
 
-try:
-    model = WhisperModel(
-        MODEL_NAME,
-        device=WHISPER_DEVICE,
-        compute_type=WHISPER_COMPUTE_TYPE,
-    )
-except Exception as e:
-    if WHISPER_DEVICE == "cuda" and not WHISPER_ENFORCE_GPU:
-        print(f"CUDA Whisper init failed ({e}); falling back to CPU")
-        model = WhisperModel(MODEL_NAME, device="cpu", compute_type="int8")
-    else:
-        raise
+@lru_cache(maxsize=1)
+def whisper_model():
+    # A Nemotron-only worker needs neither Whisper nor a GPU. An optional
+    # fallback must already be installed and cached, including during outages.
+    from faster_whisper import WhisperModel
+
+    local_only = BACKEND == "nemotron"
+    try:
+        return WhisperModel(MODEL_NAME, device=WHISPER_DEVICE,
+                            compute_type=WHISPER_COMPUTE_TYPE, local_files_only=local_only)
+    except Exception:
+        if WHISPER_DEVICE != "cuda" or WHISPER_ENFORCE_GPU:
+            raise
+        print("CUDA Whisper init failed, falling back to CPU")
+        return WhisperModel(MODEL_NAME, device="cpu", compute_type="int8", local_files_only=local_only)
+
+
 file_state = {}
 APRS_BANDS_HZ = (
     (144370000, 144410000),
     (145805000, 145845000),
-)
-
-print(
-    "Voice decoder started "
-    f"(model={MODEL_NAME}, device={WHISPER_DEVICE}, compute_type={WHISPER_COMPUTE_TYPE}, "
-    f"audio_dirs={','.join(AUDIO_DIRS)})"
 )
 
 
@@ -108,6 +127,7 @@ def list_dir(directory, attempts=3, delay_sec=0.5):
 # Only scan files from the last N seconds to avoid NFS stalls on 30k+ file dirs.
 _SCAN_WINDOW_SEC = int(os.getenv("SCAN_WINDOW_SEC", "7200"))  # 2 hours
 
+
 def iter_wav_candidates():
     current_paths = set()
     candidates = []
@@ -137,13 +157,9 @@ def iter_wav_candidates():
             current_paths.add(wav_path)
             try:
                 mtime = os.path.getmtime(wav_path)
+                has_text = not is_retry and os.path.exists(txt_path) and os.path.getsize(txt_path) > 0
             except OSError:
                 continue
-            has_text = (
-                not is_retry
-                and os.path.exists(txt_path)
-                and os.path.getsize(txt_path) > 0
-            )
             candidates.append((has_text, -mtime, audio_dir, fname))
     candidates.sort()
     return current_paths, [(audio_dir, fname) for _, _, audio_dir, fname in candidates]
@@ -162,151 +178,251 @@ def wav_bytes_for_frames(wf, start_frame, num_frames):
     return buf.getvalue()
 
 
-def transcribe_file(wav_path, duration_sec):
-    """Transcribe a WAV file, chunking into CHUNK_SEC segments if needed."""
+def speech_lines(text):
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not _HALLUCINATION_RE.match(line):
+            yield line
+
+
+def transcribe_whisper(wav_path):
+    """Publish only after every chunk and the lazy segment iterator finish."""
+    model = whisper_model()
     lines = []
     with wave.open(wav_path, "rb") as wf:
-        fr = wf.getframerate()
-        total_frames = wf.getnframes()
-        chunk_frames = fr * CHUNK_SEC
-
-        if duration_sec <= CHUNK_SEC:
-            # Short enough — transcribe directly from path (avoids copy overhead).
-            chunks = [(wav_path, None, None)]
-        else:
-            # Split into CHUNK_SEC-second segments.
-            chunks = []
-            start = 0
-            while start < total_frames:
-                end = min(start + chunk_frames, total_frames)
-                chunks.append((wav_path, start, end - start))
-                start = end
-
-        for (path, start_frame, num_frames) in chunks:
-            if start_frame is None:
-                audio_input = path
-            else:
-                audio_input = io.BytesIO(wav_bytes_for_frames(wf, start_frame, num_frames))
-
-            try:
-                segments, _ = model.transcribe(
-                    audio_input,
-                    language="en",
-                    vad_filter=True,
-                    condition_on_previous_text=False,
-                    no_speech_threshold=NO_SPEECH_THRESHOLD,
-                    compression_ratio_threshold=COMPRESSION_RATIO_THRESHOLD,
-                )
-                for seg in segments:
-                    if seg.avg_logprob < LOG_PROB_THRESHOLD:
-                        continue
-                    line = seg.text.strip()
-                    if line and not _HALLUCINATION_RE.match(line):
-                        lines.append(line)
-            except Exception as e:
-                print(f"Transcribe chunk failed for {path}: {e}")
-
+        total = wf.getnframes()
+        step = wf.getframerate() * CHUNK_SEC
+        for start in range(0, total, step):
+            audio = wav_path
+            if total > step:
+                audio = io.BytesIO(wav_bytes_for_frames(wf, start, min(step, total - start)))
+            segments, _ = model.transcribe(
+                audio, language="en", vad_filter=True, condition_on_previous_text=False,
+                no_speech_threshold=NO_SPEECH_THRESHOLD,
+                compression_ratio_threshold=COMPRESSION_RATIO_THRESHOLD,
+            )
+            for seg in segments:
+                if seg.avg_logprob >= LOG_PROB_THRESHOLD:
+                    lines.extend(speech_lines(seg.text))
     return lines
 
 
-while True:
-    now = time.time()
+_LOCAL_NETWORKS = tuple(map(ipaddress.ip_network, (
+    "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7",
+)))
 
-    # Cleanup state for files that no longer exist.
-    current_wavs, wav_entries = iter_wav_candidates()
-    stale_paths = [p for p in file_state.keys() if p not in current_wavs]
-    for p in stale_paths:
-        file_state.pop(p, None)
 
-    for audio_dir, fname in wav_entries:
-        wav_path = os.path.join(audio_dir, fname)
-        txt_path = os.path.join(TEXT_DIR, fname.replace(".wav", ".txt"))
-        retry_path = os.path.join(TEXT_DIR, fname + RETRY_SUFFIX)
-        force_retry = os.path.exists(retry_path)
-        freq_hz = parse_voice_frequency_hz(fname)
+class LocalConnection(http.client.HTTPConnection):
+    """Connect to a checked numeric address, retaining the hostname for TLS."""
 
-        # APRS-band audio is handled by the APRS decoder/indexer path.
-        if is_aprs_frequency_hz(freq_hz):
-            continue
+    def __init__(self, url):
+        self.tls = url.scheme == "https"
+        self.default_port = 443 if self.tls else 80
+        super().__init__(url.hostname, url.port, timeout=API_TIMEOUT)
 
-        if not os.path.isfile(wav_path):
-            continue
-        try:
-            wav_mtime = os.path.getmtime(wav_path)
-        except OSError:
-            continue
-        if not force_retry and now - wav_mtime < MIN_FILE_AGE_SEC:
-            # Skip files that may still be actively written by recorder.
-            continue
+    def connect(self):
+        # No environment proxies, redirects or second DNS lookup for the upload.
+        addresses = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        for _, _, _, _, addr in addresses:
+            ip = ipaddress.ip_address(addr[0])
+            if any(ip in network for network in _LOCAL_NETWORKS):
+                self.sock = socket.create_connection((str(ip), self.port), self.timeout)
+                if self.tls:
+                    self.sock = ssl.create_default_context().wrap_socket(self.sock, server_hostname=self.host)
+                return
+        raise ValueError("The transcription endpoint must resolve to a local address")
 
-        if os.path.exists(txt_path):
-            if force_retry:
-                try:
-                    os.remove(txt_path)
-                except OSError:
-                    pass
-            elif os.path.getsize(txt_path) > 0:
-                # Remove stale "too long" stubs so they get retranscribed.
-                try:
-                    with open(txt_path, "r") as f:
-                        content = f.read(80)
-                    if "recording too long for auto-transcribe" in content:
-                        os.remove(txt_path)
-                    else:
-                        continue
-                except OSError:
-                    continue
-            elif not RETRY_EMPTY_TRANSCRIPTS:
-                continue
-            else:
-                try:
-                    os.remove(txt_path)
-                except OSError:
-                    pass
-        st = os.stat(wav_path)
-        if st.st_size == 0:
-            continue
-        if not force_retry:
-            sig = (st.st_size, int(st.st_mtime))
-            prev = file_state.get(wav_path)
-            if prev is None or prev["sig"] != sig:
-                file_state[wav_path] = {"sig": sig, "since": now}
-                continue
-            if now - prev["since"] < MIN_STABLE_SEC:
-                continue
+
+def nemotron_lines(result):
+    # The adapter's top-level text includes timestamps and speaker headings.
+    # Missing/invalid segments are errors, never evidence of silence.
+    if not isinstance(result, dict) or "error" in result:
+        raise ValueError("Invalid ASR response")
+    segments = result.get("segments")
+    if not isinstance(segments, list) or (not segments and result.get("text")):
+        raise ValueError("Invalid ASR segments")
+    lines = []
+    for segment in segments:
+        if not isinstance(segment, dict) or not isinstance(segment.get("text"), str):
+            raise TypeError("Invalid ASR segment")
+        if not segment["text"].strip():
+            raise ValueError("Blank ASR segment")
+        lines.extend(speech_lines(segment["text"]))
+    return lines
+
+
+class AdapterError(Exception):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f"HTTP {status}")
+
+
+def transcribe_nemotron(wav_path):
+    """Stream one WAV to the adapter, which splits long recordings at pauses."""
+    url = urlsplit(BASE_URL)
+    if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
+            or url.query or url.fragment):
+        raise ValueError("Invalid transcription base URL")
+    boundary = uuid.uuid4().hex
+    fields = (("model", NEMOTRON_MODEL), ("language", "en"), ("response_format", "json"))
+    prefix = "".join(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'
+        for name, value in fields
+    ).encode() + (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="audio.wav"\r\n'
+        'Content-Type: audio/wav\r\n\r\n'
+    ).encode()
+    suffix = f"\r\n--{boundary}--\r\n".encode()
+    conn = LocalConnection(url)
+    try:
+        with open(wav_path, "rb") as audio:
+            length = len(prefix) + os.fstat(audio.fileno()).st_size + len(suffix)
+            conn.putrequest("POST", url.path + "/audio/transcriptions")
+            conn.putheader("Content-Type", "multipart/form-data; boundary=" + boundary)
+            conn.putheader("Content-Length", str(length))
+            if API_KEY:
+                conn.putheader("Authorization", "Bearer " + API_KEY)
+            conn.endheaders(prefix)
+            conn.send(audio)
+            conn.send(suffix)
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise AdapterError(response.status)
+            return nemotron_lines(json.load(response))
+    finally:
+        conn.close()
+
+
+nemotron_retry_at = 0.0
+
+
+def transcribe_file(wav_path):
+    global nemotron_retry_at
+    reason = None
+    if BACKEND == "nemotron":
+        if time.monotonic() < nemotron_retry_at:
+            reason = "cooldown"
         else:
-            file_state.pop(wav_path, None)
+            try:
+                lines = transcribe_nemotron(wav_path)
+                return lines, {"backend": "nemotron", "model": NEMOTRON_MODEL}
+            except (AdapterError, OSError, http.client.HTTPException, ValueError, TypeError) as exc:
+                # Never log the endpoint, response body, credentials or transcript.
+                reason = str(exc) if isinstance(exc, AdapterError) else type(exc).__name__
+                print(f"Nemotron failed ({reason})")
+                # One rejected or undecodable clip must not stall the whole queue.
+                if not isinstance(exc, AdapterError) or exc.status not in (400, 413, 415, 422):
+                    nemotron_retry_at = time.monotonic() + RETRY_SEC
+        if not FALLBACK_WHISPER:
+            raise RuntimeError("Nemotron unavailable")
+    meta = {"backend": "whisper", "model": MODEL_NAME}
+    if reason:
+        meta.update(requested_backend="nemotron", fallback_reason=reason)
+    return transcribe_whisper(wav_path), meta
 
+
+def publish(txt_path, lines, meta):
+    text = ("\n".join(lines or ["[no speech detected]"]) + "\n").encode()
+    meta_path = os.path.splitext(txt_path)[0] + ".asr.json"
+    # Commit text last. Consumers can reject stale metadata during replacement.
+    meta["transcript_sha256"] = hashlib.sha256(text).hexdigest()
+    with open(txt_path + ".tmp", "wb") as out:
+        out.write(text)
+    with open(meta_path + ".tmp", "w") as out:
+        json.dump(meta, out)
+    os.replace(meta_path + ".tmp", meta_path)
+    os.replace(txt_path + ".tmp", txt_path)
+
+
+def process_wav(wav_path, now):
+    fname = os.path.basename(wav_path)
+    if is_aprs_frequency_hz(parse_voice_frequency_hz(fname)) or not os.path.isfile(wav_path):
+        return
+    txt_path = os.path.join(TEXT_DIR, fname.replace(".wav", ".txt"))
+    retry_path = os.path.join(TEXT_DIR, fname + RETRY_SUFFIX)
+    force_retry = os.path.exists(retry_path)
+    st = os.stat(wav_path)
+    if not st.st_size or (not force_retry and now - st.st_mtime < MIN_FILE_AGE_SEC):
+        return
+    if not force_retry and os.path.exists(txt_path):
+        if os.path.getsize(txt_path) > 0:
+            with open(txt_path, "rb") as f:
+                if b"recording too long for auto-transcribe" not in f.read(80):
+                    return
+        elif not RETRY_EMPTY_TRANSCRIPTS:
+            return
+
+    sig = (st.st_size, st.st_mtime_ns)
+    state = file_state.get(wav_path)
+    if not state or state["sig"] != sig:
+        state = file_state[wav_path] = {"sig": sig, "since": now}
+        if not force_retry:
+            return
+    if not force_retry and now - state["since"] < MIN_STABLE_SEC:
+        return
+    if now < state.get("retry_after", 0):
+        return
+
+    try:
+        with wave.open(wav_path, "rb") as wf:
+            frames = wf.getnframes()
+            if not frames:
+                raise ValueError("Empty WAV")
+            wf.setpos(frames - 1)
+            if len(wf.readframes(1)) != wf.getnchannels() * wf.getsampwidth():
+                raise ValueError("Incomplete WAV")
+        lines, meta = transcribe_file(wav_path)
+        current = os.stat(wav_path)
+        if (current.st_size, current.st_mtime_ns) != sig:
+            raise ValueError("WAV changed during transcription")
+        publish(txt_path, lines, meta)
+    except Exception as exc:  # noqa: BLE001 - isolate each file, including native ASR failures
+        state["retry_after"] = time.time() + RETRY_SEC
+        print(f"Transcription deferred for {fname} ({type(exc).__name__})")
+        # Keep failures eligible even after the normal scan window or a restart.
+        if not force_retry and os.path.isfile(wav_path):
+            with open(retry_path, "a"):
+                pass
+        return
+
+    if force_retry:
+        os.remove(retry_path)
+    # Wake the API indexer's incremental mtime scan.
+    os.utime(wav_path, None)
+    file_state.pop(wav_path, None)
+    print(f"Wrote {meta['backend']} transcript ({len(lines)} lines) for {fname}")
+
+
+def scan_once():
+    current_wavs, wav_entries = iter_wav_candidates()
+    for path in file_state.keys() - current_wavs:
+        file_state.pop(path)
+    for audio_dir, fname in wav_entries:
         try:
-            with wave.open(wav_path, "rb") as wf:
-                fr = wf.getframerate()
-                frames = wf.getnframes()
-                duration_sec = (frames / fr) if fr > 0 else 0.0
-        except Exception as e:
-            print(f"Duration probe failed for {wav_path}: {e}")
-            continue
+            process_wav(os.path.join(audio_dir, fname), time.time())
+            mark_progress()
+        except OSError as exc:
+            print(f"Voice scan deferred for {fname} ({type(exc).__name__})")
 
-        num_chunks = max(1, int(duration_sec / CHUNK_SEC + 0.5))
-        print(f"Transcribing {wav_path} ({duration_sec:.1f}s, {num_chunks} chunk(s))")
-        lines = transcribe_file(wav_path, duration_sec)
 
-        tmp_path = txt_path + ".tmp"
-        with open(tmp_path, "w") as f:
-            if lines:
-                f.write("\n".join(lines) + "\n")
-            else:
-                f.write("[no speech detected]\n")
-        os.replace(tmp_path, txt_path)
-        # Touch the WAV so the API indexer's incremental mtime window
-        # re-visits this file and picks up the new transcript.
-        try:
-            os.utime(wav_path, None)
-        except OSError:
-            pass
-        try:
-            os.remove(retry_path)
-        except OSError:
-            pass
-        print(f"Wrote transcript ({len(lines)} lines) for {wav_path}")
+def mark_progress():
+    """Publish loop progress locally even on quiet bands."""
+    path = os.getenv("WORKER_HEARTBEAT_PATH")
+    if path and time.monotonic() - getattr(mark_progress, "last", -60) >= 10:
+        mark_progress.last = time.monotonic()
+        with open(path, "w") as f:
+            f.write(str(time.time()))
 
-    time.sleep(5)
+
+def main():
+    for directory in (*AUDIO_DIRS, TEXT_DIR):
+        os.makedirs(directory, exist_ok=True)
+    print(f"Voice decoder started (backend={BACKEND})")
+    while True:
+        scan_once()
+        mark_progress()
+        time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()

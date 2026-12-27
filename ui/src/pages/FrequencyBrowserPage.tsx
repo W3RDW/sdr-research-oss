@@ -98,24 +98,24 @@ function FrequencyBrowserPage() {
   // Data queries
   const labelsQuery = useQuery({
     queryKey: ["frequency-labels"],
+    enabled: activeTab === "freqdb",
     queryFn: listFrequencyLabels,
   });
 
   const repeatersQuery = useQuery({
     queryKey: ["repeaters-all-for-freqdb"],
+    enabled: activeTab === "freqdb",
     queryFn: () => listRepeaters({ limit: 2000, page: 1 }),
   });
 
   // Get recent activity (last 24h recordings) to determine active frequencies
-  const now24h = useMemo(() => {
-    const d = new Date();
-    d.setHours(d.getHours() - 24);
-    return d.toISOString().slice(0, 19);
-  }, []);
-
   const activityQuery = useQuery({
     queryKey: ["freq-activity-24h"],
-    queryFn: () => browseFiles({ date_from: now24h, limit: 1000 }),
+    enabled: activeTab === "freqdb",
+    queryFn: () => {
+      const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      return browseFiles({ date_from: since.toISOString().slice(0, 19), limit: 1000 });
+    },
     staleTime: 60_000,
   });
 

@@ -19,11 +19,11 @@ import pytest
 def capture(tmp_path):
     path = Path(__file__).resolve().parents[2] / "decoders/unified-sdr/unified_sdr.py"
     nodes = [n for n in ast.parse(path.read_text()).body
-             if isinstance(n, ast.ClassDef) and n.name in
-             ("SquelchRecorder", "BoundedDiagnosticRecorder")]
+             if isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in
+             ("SquelchRecorder", "BoundedDiagnosticRecorder", "AudioSpool", "remove_stale_parts")]
     block = type("Block", (), {"__init__": lambda self, **kwargs: None})
     scope = dict(
-        np=np, gr=SimpleNamespace(sync_block=block), deque=deque, os=os,
+        AUDIO_SPOOL=None, np=np, gr=SimpleNamespace(sync_block=block), deque=deque, os=os,
         wave=wave, time=time, math=math, json=json, threading=threading,
         SQUELCH_OPEN=-40, SQUELCH_CLOSE=-45, TAIL_SEC=0.02,
         MIN_REC_SEC=0.05, MAX_REC_SEC=120, FM_PCM_GAIN=10 ** (-6 / 20),
@@ -140,3 +140,71 @@ def test_diagnostic_rejects_wrong_frequency_and_invalid_duration(capture, freque
     rec.work([np.ones(100, dtype=np.float32)] * 3, [])
     assert rec.wf is None
     assert not list(directory.glob("*.wav*"))
+
+
+@pytest.mark.parametrize("keyed,keep", [(False, False), (True, True)])
+def test_only_steady_unkeyed_cw_is_rejected(capture, tmp_path, keyed, keep):
+    rec = capture.SquelchRecorder(7030000, 8000, str(tmp_path), is_cw=True)
+    audio = np.full(32000, 0.15)
+    if keyed:
+        audio[12004:12164] = 0  # 20 ms key-up at 60 WPM
+    for block in np.array_split(audio, 31):
+        feed(rec, block, 1)
+    rec.close_if_recording()
+    assert bool(list(tmp_path.glob("*.wav"))) == keep
+    assert bool(list(tmp_path.glob("*.capture.json"))) == keep
+    assert not list(tmp_path.glob("*.part"))
+
+
+@pytest.mark.parametrize("freq,tone,keep", [
+    (145800000, True, True), (144500000, True, True), (145800000, False, False),
+    (145825000, True, False), (146610000, True, False),
+])
+def test_sstv_gate_preserves_tones_only_on_target_channels(capture, tmp_path, freq, tone, keep):
+    rec = capture.SquelchRecorder(freq, 48000, str(tmp_path), rf_gated=True)
+    audio = (np.sin(2 * np.pi * 1900 * np.arange(48000) / 48000) * 0.7
+             if tone else np.random.default_rng(3).normal(0, 0.5, 48000))
+    for block in np.array_split(audio, 17):
+        feed(rec, block, 1)
+    rec.close_if_recording()
+    assert bool(list(tmp_path.glob("*.wav"))) == keep
+    if keep:
+        assert rec.max_samples == 300 * 48000
+
+
+def test_spool_retries_copy_survives_restart_and_bounds_storage(capture, tmp_path, monkeypatch):
+    import shutil
+
+    root = str(tmp_path / "local")
+    dest = str(tmp_path / "share" / "voice")
+    spool = capture.AudioSpool(root, [dest], 500000)
+    monkeypatch.setitem(capture.SquelchRecorder._open_wav.__globals__, "AUDIO_SPOOL", spool)
+    rec = capture.SquelchRecorder(146610000, 1000, dest, rf_gated=True)
+    feed(rec, [0.1] * 100, 1)
+    rec.close_if_recording()
+    local = next(Path(root).rglob("*.wav"))
+    assert not Path(dest).exists()
+    assert spool.reserved == 0
+    assert spool.reserve(dest, spool.limit) is None
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copyfile", lambda *_: (_ for _ in ()).throw(OSError("slow mount")))
+        spool.drain_once()
+    assert local.exists()
+    assert not list(Path(dest).glob("*.wav"))
+    recovered = capture.AudioSpool(root, [dest], 500000)
+    recovered.drain_once()
+    assert not local.exists()
+    final = next(Path(dest).glob("*.wav"))
+    assert final.with_suffix(".capture.json").exists()
+    with wave.open(str(final)) as f:
+        assert f.getnframes() == 100
+
+
+def test_spool_saturation_does_not_block_or_publish_partial_files(capture, tmp_path, monkeypatch):
+    dest = str(tmp_path / "share" / "voice")
+    spool = capture.AudioSpool(str(tmp_path / "local"), [dest], 10)
+    monkeypatch.setitem(capture.SquelchRecorder._open_wav.__globals__, "AUDIO_SPOOL", spool)
+    rec = capture.SquelchRecorder(146610000, 1000, dest, rf_gated=True)
+    feed(rec, [0.1] * 100, 1)
+    assert rec.state == rec.IDLE and rec.wf is None
+    assert not list(tmp_path.rglob("*.wav*"))

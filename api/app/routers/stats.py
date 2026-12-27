@@ -1,31 +1,28 @@
-import re
 import threading
 import time
 from collections import Counter, OrderedDict
+from concurrent.futures import Future
+from datetime import timedelta
+
 from fastapi import APIRouter, Depends, Query, Response
-from sqlalchemy import func, text
+from sqlalchemy import extract, func, text
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import Recording, Repeater
 from ..services.known_freqs import classify_frequency_group, frequency_group_label
-from ..services.tagging import parse_ai_tags
+from ..services.tagging import is_valid_callsign, parse_ai_tags
+from ..services.transcript_status import has_transcript_sql, transcript_status
 
 router = APIRouter()
-_CALLSIGN_TAG_RE = re.compile(r"^[AKNW][A-Z0-9]{2,6}$")
-
-def _safe_parse_tags(raw_tags):
-    if isinstance(raw_tags, list):
-        return [str(tag).strip() for tag in raw_tags if str(tag).strip()]
-    return parse_ai_tags(raw_tags)
 
 
 def _count_grouped_tags(rows, callsigns_only=False):
     """Preserve per-record tag counts without transferring each recording."""
     counts = Counter()
     for raw_tags, occurrences in rows:
-        for tag in _safe_parse_tags(raw_tags):
-            if not callsigns_only or _CALLSIGN_TAG_RE.match(tag):
+        for tag in parse_ai_tags(raw_tags):
+            if not callsigns_only or is_valid_callsign(tag):
                 counts[tag] += occurrences
     return counts
 
@@ -90,34 +87,50 @@ def get_stats(response: Response, db: Session = Depends(get_db)):
         _cache_lock.release()
 
 
-def _compute_stats(db: Session):
-    total_recordings = db.query(func.count(Recording.id)).scalar() or 0
-    total_duration = db.query(func.sum(Recording.duration_seconds)).scalar() or 0.0
+def _time_histograms(base_q):
+    """Build both charts from the same 30-day scan and the same set of rows."""
+    day = func.date(Recording.timestamp)
+    hour = extract("hour", Recording.timestamp)
+    cutoff = func.now() - timedelta(days=30)
+    if base_q.session.get_bind().dialect.name == "sqlite":
+        cutoff = func.datetime("now", "-30 days")
+    rows = (
+        base_q.with_entities(day, hour, func.count())
+        .filter(Recording.timestamp >= cutoff)
+        .group_by(day, hour)
+    )
+    daily = Counter()
+    hourly = Counter()
+    for date, h, count in rows:
+        daily[str(date)] += count
+        hourly[int(h)] += count
+    return (
+        [{"date": date, "count": daily[date]} for date in sorted(daily, reverse=True)],
+        [{"hour": h, "count": hourly[h]} for h in range(24)],
+    )
 
+
+def _compute_stats(db: Session):
+    # All headline counts come from one snapshot, even while new rows arrive.
     mode_rows = (
-        db.query(Recording.mode, func.count(Recording.id))
+        db.query(
+            Recording.mode,
+            func.count().label("total"),
+            func.sum(Recording.duration_seconds).label("duration"),
+            func.count().filter(has_transcript_sql(Recording.transcript)).label("transcribed"),
+            func.count(Recording.repeater_id).label("matched"),
+            func.count(Recording.frequency_label).label("labeled"),
+        )
         .group_by(Recording.mode)
         .all()
     )
-    by_mode = {mode: cnt for mode, cnt in mode_rows}
-
-    transcript_len = func.length(func.trim(func.coalesce(Recording.transcript, "")))
-    with_transcript = (
-        db.query(func.count(Recording.id)).filter(transcript_len > 0).scalar() or 0
-    )
-
-    daily_rows = db.execute(
-        text(
-            """
-            SELECT DATE(timestamp) AS day, COUNT(*) AS cnt
-            FROM recordings
-            WHERE timestamp >= NOW() - INTERVAL '30 days'
-            GROUP BY DATE(timestamp)
-            ORDER BY day DESC
-            """
-        )
-    ).fetchall()
-    daily = [{"date": str(row.day), "count": row.cnt} for row in daily_rows]
+    by_mode = {row.mode: row.total for row in mode_rows}
+    total_recordings = sum(by_mode.values())
+    total_duration = sum((row.duration or 0.0 for row in mode_rows), 0.0)
+    with_transcript = sum(row.transcribed for row in mode_rows)
+    matched_recordings = sum(row.matched for row in mode_rows)
+    labeled_recordings = sum(row.labeled for row in mode_rows)
+    daily, by_hour = _time_histograms(db.query(Recording))
 
     tag_counter = _count_grouped_tags(
         db.query(Recording.ai_tags, func.count(Recording.id))
@@ -131,17 +144,6 @@ def _compute_stats(db: Session):
     ]
 
     total_repeaters = db.query(func.count(Repeater.id)).scalar() or 0
-    matched_recordings = (
-        db.query(func.count(Recording.id))
-        .filter(Recording.repeater_id.isnot(None))
-        .scalar() or 0
-    )
-
-    labeled_recordings = (
-        db.query(func.count(Recording.id))
-        .filter(Recording.frequency_label.isnot(None))
-        .scalar() or 0
-    )
 
     freq_rows = db.execute(
         text(
@@ -207,24 +209,10 @@ def _compute_stats(db: Session):
         for group, count in frequency_group_totals.most_common()
     ]
 
-    hour_rows = db.execute(
-        text(
-            """
-            SELECT EXTRACT(HOUR FROM timestamp)::int AS hour, COUNT(*) AS cnt
-            FROM recordings
-            WHERE timestamp >= NOW() - INTERVAL '30 days'
-            GROUP BY EXTRACT(HOUR FROM timestamp)::int
-            ORDER BY hour
-            """
-        )
-    ).fetchall()
-    by_hour_map = {row.hour: row.cnt for row in hour_rows}
-    by_hour = [{"hour": h, "count": by_hour_map.get(h, 0)} for h in range(24)]
-
     top_callsigns = [
         {"callsign": tag, "count": count}
         for tag, count in tag_counter.items()
-        if _CALLSIGN_TAG_RE.match(tag)
+        if is_valid_callsign(tag)
     ]
     top_callsigns.sort(key=lambda item: item["count"], reverse=True)
     top_callsigns = top_callsigns[:10]
@@ -254,7 +242,8 @@ def _compute_stats(db: Session):
 # Grouping tag sets below bounds Python work by distinct tag sets, rather than
 # millions of individual APRS packets. Cache keys retain the requested tolerance.
 _frequency_cache = OrderedDict()
-_frequency_cache_lock = threading.Lock()
+_frequency_cache_lock = threading.RLock()
+_frequency_inflight: dict[tuple[float, float], Future] = {}
 _FREQUENCY_CACHE_LIMIT = 128
 
 
@@ -290,11 +279,30 @@ def get_frequency_stats(
     """Detailed statistics for a specific frequency (+/- tolerance_hz)."""
     response.headers["Cache-Control"] = "public, max-age=60"
     key = (frequency_hz, tolerance_hz)
-    cached = _cached_frequency_stats(key)
-    if cached is not None:
-        return cached
-    result = _compute_frequency_stats(frequency_hz, tolerance_hz, db)
-    return _store_frequency_stats(key, result)
+    # Register a single producer atomically with the lookup. Neither SQL nor
+    # waiting holds the lock, so other frequencies and tolerances can proceed.
+    with _frequency_cache_lock:
+        cached = _cached_frequency_stats(key)
+        if cached is not None:
+            return cached
+        pending = _frequency_inflight.get(key)
+        producer = pending is None
+        if producer:
+            pending = _frequency_inflight[key] = Future()
+    if not producer:
+        return pending.result()
+
+    try:
+        result = _compute_frequency_stats(frequency_hz, tolerance_hz, db)
+        _store_frequency_stats(key, result)
+        pending.set_result(result)
+        return result
+    except BaseException as exc:
+        pending.set_exception(exc)
+        raise
+    finally:
+        with _frequency_cache_lock:
+            del _frequency_inflight[key]
 
 
 def _compute_frequency_stats(frequency_hz, tolerance_hz, db):
@@ -305,7 +313,13 @@ def _compute_frequency_stats(frequency_hz, tolerance_hz, db):
         Recording.frequency_hz.between(freq_min, freq_max)
     )
 
-    total = base_q.count()
+    mode_rows = (
+        base_q.with_entities(Recording.mode, func.count())
+        .group_by(Recording.mode)
+        .all()
+    )
+    by_mode = {mode: cnt for mode, cnt in mode_rows}
+    total = sum(by_mode.values())
     if total == 0:
         fields = _frequency_group_fields(frequency_hz, None)
         return {
@@ -327,48 +341,12 @@ def _compute_frequency_stats(frequency_hz, tolerance_hz, db):
         .filter(Recording.frequency_hz.between(freq_min, freq_max))
         .filter(Recording.frequency_label.isnot(None))
         .group_by(Recording.frequency_label)
-        .order_by(func.count(Recording.id).desc())
+        .order_by(func.count(Recording.id).desc(), Recording.frequency_label)
         .first()
     )
     label = label_row.frequency_label if label_row else None
 
-    mode_rows = (
-        base_q.with_entities(Recording.mode, func.count(Recording.id))
-        .group_by(Recording.mode)
-        .all()
-    )
-    by_mode = {mode: cnt for mode, cnt in mode_rows}
-
-    daily_rows = db.execute(
-        text(
-            """
-            SELECT DATE(timestamp) AS day, COUNT(*) AS cnt
-            FROM recordings
-            WHERE frequency_hz BETWEEN :fmin AND :fmax
-              AND timestamp >= NOW() - INTERVAL '30 days'
-            GROUP BY DATE(timestamp)
-            ORDER BY day DESC
-            """
-        ),
-        {"fmin": freq_min, "fmax": freq_max},
-    ).fetchall()
-    daily = [{"date": str(row.day), "count": row.cnt} for row in daily_rows]
-
-    hour_rows = db.execute(
-        text(
-            """
-            SELECT EXTRACT(HOUR FROM timestamp)::int AS hour, COUNT(*) AS cnt
-            FROM recordings
-            WHERE frequency_hz BETWEEN :fmin AND :fmax
-              AND timestamp >= NOW() - INTERVAL '30 days'
-            GROUP BY EXTRACT(HOUR FROM timestamp)::int
-            ORDER BY hour
-            """
-        ),
-        {"fmin": freq_min, "fmax": freq_max},
-    ).fetchall()
-    hour_map = {row.hour: row.cnt for row in hour_rows}
-    by_hour = [{"hour": h, "count": hour_map.get(h, 0)} for h in range(24)]
+    daily, by_hour = _time_histograms(base_q)
 
     callsign_counter = _count_grouped_tags(
         db.query(Recording.ai_tags, func.count(Recording.id))
@@ -410,7 +388,12 @@ def _compute_frequency_stats(frequency_hz, tolerance_hz, db):
     )
 
     recent = (
-        base_q.order_by(Recording.timestamp.desc())
+        base_q.with_entities(
+            Recording.id, Recording.mode, Recording.frequency_hz, Recording.timestamp,
+            Recording.duration_seconds, Recording.transcript, Recording.frequency_label,
+            Recording.repeater_id, Recording.signal_db,
+        )
+        .order_by(Recording.timestamp.desc().nulls_last(), Recording.id.desc())
         .limit(10)
         .all()
     )
@@ -421,7 +404,7 @@ def _compute_frequency_stats(frequency_hz, tolerance_hz, db):
             "frequency_hz": r.frequency_hz,
             "timestamp": r.timestamp.isoformat() if r.timestamp else None,
             "duration_seconds": r.duration_seconds,
-            "has_transcript": bool((r.transcript or "").strip()),
+            "has_transcript": transcript_status(r) == "yes",
             "frequency_label": r.frequency_label,
             **_frequency_group_fields(r.frequency_hz, r.frequency_label, r.mode, r.repeater_id),
             "signal_db": r.signal_db,

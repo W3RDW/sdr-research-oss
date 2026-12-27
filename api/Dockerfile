@@ -19,7 +19,7 @@ RUN pip install --no-cache-dir \
     python-multipart aiofiles \
     librosa numpy scipy matplotlib \
     pydantic pydantic-settings \
-    prometheus-fastapi-instrumentator
+    prometheus-fastapi-instrumentator requests "sgp4>=2.23"
 
 # Copy application
 COPY ./app ./app

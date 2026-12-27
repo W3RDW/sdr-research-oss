@@ -102,3 +102,27 @@ def test_persistent_detection_cannot_reserve_an_idle_slot_forever():
     tb = SimpleNamespace(_free_fm_slot=Mock())
     assert scope["_evict_stale_slot"](tb, [active, slot], "FM") is slot
     tb._free_fm_slot.assert_called_once_with(slot)
+
+
+def test_satellite_prediction_io_does_not_hold_tuning_lock(tmp_path):
+    import json
+
+    path = Path(__file__).resolve().parents[2] / "decoders/unified-sdr/unified_sdr.py"
+    cls = next(n for n in ast.parse(path.read_text()).body
+               if isinstance(n, ast.ClassDef) and n.name == "SatWindowMonitor")
+    lock = threading.Lock()
+    reads = []
+
+    def read_windows(path):
+        assert not lock.locked()
+        reads.append(path)
+        return open(path)
+
+    scope = dict(time=time, threading=threading, os=__import__("os"), json=json,
+                 DET_DIR=str(tmp_path), open=read_windows)
+    exec(compile(ast.Module(body=[cls], type_ignores=[]), str(path), "exec"), scope)
+    monitor = scope["SatWindowMonitor"](SimpleNamespace(_tune_lock=lock, settle_until=0))
+    monitor._apply_windows = lambda data: reads.append(lock.locked())
+    (tmp_path / "sat_windows.json").write_text("{}")
+    monitor._tick()
+    assert reads == [monitor.WINDOWS_PATH, True]

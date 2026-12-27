@@ -16,11 +16,10 @@ HF SSTV frequencies (USB mode):
 
 import os
 import sys
+import tempfile
 import time
 import wave
-import tempfile
-import subprocess
-from typing import List
+from importlib import import_module
 
 import numpy as np
 from scipy import signal as sp_signal
@@ -34,34 +33,53 @@ AUDIO_RATE    = int(os.getenv("HF_AUDIO_RATE",     "16000"))     # 2048000/128 =
 DWELL_SEC     = int(os.getenv("HF_DWELL_SEC",      "120"))       # seconds per frequency
 GAIN          = float(os.getenv("HF_GAIN",          "20"))
 
-HF_SSTV_FREQS: List[int] = [
+HF_SSTV_FREQS: list[int] = [
     int(x) for x in
     os.getenv("HF_SSTV_FREQS",
               "14230000,21340000,28680000,7171000").split(",")
 ]
 
 
-def usb_demod(iq: np.ndarray, fs: int, audio_rate: int) -> np.ndarray:
-    """Upper-sideband demodulation from complex baseband IQ samples."""
-    # For USB: keep only the upper (positive-frequency) sideband.
-    # Analytic signal approach: zero the negative-freq FFT bins, IFFT → real part.
-    n = len(iq)
-    spec = np.fft.fft(iq)
-    # Zero DC and negative frequencies
-    spec[n // 2:] = 0
-    spec[0] = 0
-    analytic = np.fft.ifft(spec)
-    audio_full = np.real(analytic) * 2.0   # ×2 to compensate for zeroed half
+def capture_baseband(sdr, stream) -> np.ndarray:
+    """Filter and decimate complex samples before buffering a full dwell."""
+    import SoapySDR
 
-    # Bandpass 300–3000 Hz (voice/SSTV sub-tone range)
-    nyq = fs / 2
-    sos = sp_signal.butter(5, [300 / nyq, 3000 / nyq], btype="bandpass", output="sos")
-    audio_bp = sp_signal.sosfilt(sos, audio_full)
+    # Keep the filter state and sample phase across short reads. At 2.048
+    # MS/s a 120 s dwell requires 1.83 GiB of CF32 before any FFT workspace.
+    # At 16 kHz the same complex baseband fits in 15 MiB.
+    if AUDIO_RATE <= 6000 or SAMPLE_RATE < AUDIO_RATE or SAMPLE_RATE % AUDIO_RATE:
+        raise ValueError("HF_AUDIO_RATE must exceed 6000 and divide HF_SAMPLE_RATE")
+    stride = SAMPLE_RATE // AUDIO_RATE
+    sos = sp_signal.butter(8, 3000, fs=SAMPLE_RATE, output="sos")
+    state = np.zeros((len(sos), 2), dtype=np.complex128)
+    baseband = np.empty(AUDIO_RATE * DWELL_SEC, dtype=np.complex64)
+    buf = np.empty(65536, dtype=np.complex64)
+    total = 0
+    written = 0
+    target = SAMPLE_RATE * DWELL_SEC
+    deadline = time.monotonic() + DWELL_SEC + 15
+    while total < target:
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"HF capture stalled at {total}/{target} samples")
+        result = sdr.readStream(stream, [buf], min(len(buf), target - total), timeoutUs=1_000_000)
+        if result.ret == SoapySDR.SOAPY_SDR_TIMEOUT:
+            continue
+        if result.ret <= 0:
+            raise RuntimeError(f"HF readStream failed: {result.ret}")
+        filtered, state = sp_signal.sosfilt(sos, buf[:result.ret], zi=state)
+        chunk = filtered[(-total) % stride::stride]
+        baseband[written:written + len(chunk)] = chunk
+        written += len(chunk)
+        total += result.ret
+    return baseband
 
-    # Decimate to audio_rate
-    decim = fs // audio_rate
-    audio = sp_signal.decimate(audio_bp, decim, ftype="fir", zero_phase=True)
-    return audio.astype(np.float32)
+
+def usb_demod(baseband: np.ndarray) -> np.ndarray:
+    """Keep only the positive 300–3000 Hz sideband at audio sample rate."""
+    spectrum = np.fft.fft(baseband)
+    spectrum[:300 * len(baseband) // AUDIO_RATE] = 0
+    spectrum[3000 * len(baseband) // AUDIO_RATE + 1:] = 0
+    return np.fft.ifft(spectrum).real.astype(np.float32)
 
 
 def write_wav(audio: np.ndarray, path: str, rate: int) -> None:
@@ -77,27 +95,6 @@ def write_wav(audio: np.ndarray, path: str, rate: int) -> None:
         wf.writeframes(pcm.tobytes())
 
 
-def run_slowrx(wav_path: str, freq_hz: int, audio_rate: int) -> None:
-    from PIL import Image
-    ts_ms = int(time.time() * 1000)
-    with tempfile.TemporaryDirectory() as tmp:
-        bmp_path = os.path.join(tmp, "result.bmp")
-        result = subprocess.run(
-            ["slowrx-cli", "-v", "-r", str(audio_rate), "-o", bmp_path, wav_path],
-            capture_output=True, text=True, timeout=300
-        )
-        if not os.path.exists(bmp_path):
-            print(f"[SSTV-HF] No image decoded @ {freq_hz/1e6:.3f} MHz", flush=True)
-            return
-        dst = os.path.join(OUTPUT_DIR, f"sstv_{freq_hz}_{ts_ms}.png")
-        try:
-            Image.open(bmp_path).save(dst, "PNG")
-            print(f"[SSTV-HF] Decoded image @ {freq_hz/1e6:.3f} MHz → {os.path.basename(dst)}",
-                  flush=True)
-        except Exception as e:
-            print(f"[SSTV-HF] BMP→PNG failed: {e}", flush=True)
-
-
 def collect_and_decode(sdr, freq_hz: int) -> None:
     import SoapySDR
 
@@ -105,38 +102,25 @@ def collect_and_decode(sdr, freq_hz: int) -> None:
     sdr.setFrequency(SoapySDR.SOAPY_SDR_RX, 0, freq_hz)
     time.sleep(0.5)  # PLL settle
 
-    buf_size  = 65536
-    n_samples = SAMPLE_RATE * DWELL_SEC
-    chunks: List[np.ndarray] = []
-    total = 0
-
+    started = int(time.time())
     rx_stream = sdr.setupStream(SoapySDR.SOAPY_SDR_RX, SoapySDR.SOAPY_SDR_CF32)
-    sdr.activateStream(rx_stream)
     try:
-        buf = np.zeros(buf_size, dtype=np.complex64)
-        while total < n_samples:
-            sr = sdr.readStream(rx_stream, [buf], buf_size, timeoutUs=1_000_000)
-            if sr.ret > 0:
-                chunks.append(buf[:sr.ret].copy())
-                total += sr.ret
+        status = sdr.activateStream(rx_stream)
+        if status:
+            raise RuntimeError(f"HF activateStream failed: {status}")
+        try:
+            baseband = capture_baseband(sdr, rx_stream)
+        finally:
+            sdr.deactivateStream(rx_stream)
     finally:
-        sdr.deactivateStream(rx_stream)
         sdr.closeStream(rx_stream)
 
-    if not chunks:
-        print(f"[SSTV-HF] No samples collected at {freq_hz/1e6:.3f} MHz", flush=True)
-        return
-
-    iq = np.concatenate(chunks)
-    audio = usb_demod(iq, SAMPLE_RATE, AUDIO_RATE)
-
-    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
-        wav_path = f.name
-    try:
-        write_wav(audio, wav_path, AUDIO_RATE)
-        run_slowrx(wav_path, freq_hz, AUDIO_RATE)
-    finally:
-        os.unlink(wav_path)
+    with tempfile.TemporaryDirectory() as tmp:
+        wav_path = os.path.join(tmp, f"{freq_hz}_{started}.wav")
+        write_wav(usb_demod(baseband), wav_path, AUDIO_RATE)
+        # Both entrypoints ship together. Use the watcher's 44.1 kHz
+        # conversion, timeout and atomic PNG publication for direct HF too.
+        import_module("sstv-entrypoint").decode_wav(wav_path, freq_hz, "HF")
 
 
 def main() -> None:
@@ -147,7 +131,7 @@ def main() -> None:
         sys.exit(1)
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
-    print(f"[SSTV-HF] HF SSTV decoder started", flush=True)
+    print("[SSTV-HF] HF SSTV decoder started", flush=True)
     print(f"[SSTV-HF] Remote: {SOAPY_REMOTE}", flush=True)
     print(f"[SSTV-HF] Freqs:  {[f'{f/1e6:.3f} MHz' for f in HF_SSTV_FREQS]}", flush=True)
 
@@ -169,6 +153,7 @@ def main() -> None:
         except KeyboardInterrupt:
             break
         except Exception as e:
+            sdr = None  # Release the single-client device before reconnecting.
             print(f"[SSTV-HF] Error: {e} — retrying in 30s", flush=True)
             time.sleep(30)
 

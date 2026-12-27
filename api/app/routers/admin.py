@@ -6,7 +6,7 @@ import re
 import shutil
 import threading
 import time as _time
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FuturesTimeout
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import urllib.request
@@ -23,7 +23,7 @@ from ..services.alerting import _send_webhook
 from ..services.indexer import maybe_set_ai_tags, maybe_set_frequency_metadata
 from ..services.repeater import clear_repeaterbook_block, repeaterbook_status, sync_repeaters
 from ..services.satellites import fetch_satellite_tles as _fetch_sat_tles, station_coords as _station_coords
-from ..services.transcription import queue_retranscription
+from ..services.transcription import queue_retranscription, unlink_artifact
 
 # Dedicated executor for SDR-health filesystem calls. Stale NFS handles can hang
 # `open()` / `glob` for minutes; we bound each call so a hung mount can never
@@ -31,6 +31,7 @@ from ..services.transcription import queue_retranscription
 _SDR_HEALTH_FS_EXECUTOR = ThreadPoolExecutor(
     max_workers=2, thread_name_prefix="sdr-health-fs"
 )
+_SDR_HEALTH_FS_SLOTS = threading.BoundedSemaphore(2)
 _SDR_HEALTH_FS_TIMEOUT = 1.5  # seconds
 
 
@@ -41,11 +42,18 @@ def _bounded_fs_call(fn, *args, **kwargs):
     running (Python can't kill it) but the caller is freed immediately, so a
     single stale-NFS handle can't pin the request or starve other workers.
     """
+    if not _SDR_HEALTH_FS_SLOTS.acquire(blocking=False):
+        return None
     try:
-        return _SDR_HEALTH_FS_EXECUTOR.submit(fn, *args, **kwargs).result(
-            timeout=_SDR_HEALTH_FS_TIMEOUT
-        )
-    except (_FuturesTimeout, Exception):
+        task = _SDR_HEALTH_FS_EXECUTOR.submit(fn, *args, **kwargs)
+    except RuntimeError:
+        _SDR_HEALTH_FS_SLOTS.release()
+        return None
+    # A timed-out syscall still occupies its slot until it actually finishes.
+    task.add_done_callback(lambda _: _SDR_HEALTH_FS_SLOTS.release())
+    try:
+        return task.result(timeout=_SDR_HEALTH_FS_TIMEOUT)
+    except Exception:
         return None
 
 
@@ -366,7 +374,7 @@ def run_retention(
         for path in [rec.audio_path, rec.text_path, rec.waveform_cached, rec.spectrogram_cached]:
             if path:
                 try:
-                    os.remove(path)
+                    unlink_artifact(path)
                 except OSError:
                     pass
         db.delete(rec)
@@ -446,6 +454,7 @@ _DETECTIONS_DIR = os.path.join(os.path.dirname(settings.audio_base_path), "detec
 _SDR_HEARTBEAT_FILES = {
     "2m": os.path.join(_DETECTIONS_DIR, "sdr_heartbeat_2m.json"),
     "70cm": os.path.join(_DETECTIONS_DIR, "sdr_heartbeat_70cm.json"),
+    "hf-rtl": os.path.join(_DETECTIONS_DIR, "sdr_heartbeat_hf-rtl.json"),
 }
 
 
@@ -503,6 +512,7 @@ def _read_heartbeat_timestamp(band: str) -> float | None:
 _SDR_POD_LABELS = {
     "2m": "app=unified-sdr",
     "70cm": "app=unified-sdr-70cm",
+    "hf-rtl": "app=unified-sdr-hf-rtl",
 }
 
 
@@ -598,9 +608,10 @@ def get_sdr_health(band: str | None = None):
     band_ranges = {
         "2m": (136_000_000, 174_000_000),
         "70cm": (420_000_000, 470_000_000),
+        "hf-rtl": (1_800_000, 54_000_000),
     }
     if band is not None and band not in band_ranges:
-        raise HTTPException(status_code=400, detail="band must be one of: 2m, 70cm")
+        raise HTTPException(status_code=400, detail="band must be one of: 2m, 70cm, hf-rtl")
 
     cache_key = band or "all"
     cached = _SDR_HEALTH_CACHE.get(cache_key)
@@ -617,12 +628,8 @@ def get_sdr_health(band: str | None = None):
             heartbeat_ts = _bounded_fs_call(_read_heartbeat_timestamp, band)
         else:
             heartbeats = [
-                ts
-                for ts in (
-                    _bounded_fs_call(_read_heartbeat_timestamp, "2m"),
-                    _bounded_fs_call(_read_heartbeat_timestamp, "70cm"),
-                )
-                if ts is not None
+                ts for name in band_ranges
+                if (ts := _bounded_fs_call(_read_heartbeat_timestamp, name)) is not None
             ]
             if heartbeats:
                 heartbeat_ts = max(heartbeats)
@@ -633,6 +640,7 @@ def get_sdr_health(band: str | None = None):
             healthy = last_seen_seconds < 300
             status = "ok" if healthy else "stale"
             result = {
+                "source": "heartbeat",
                 "band": band or "all",
                 "last_seen_seconds": last_seen_seconds,
                 "last_seen_at": last_seen_at,
@@ -656,6 +664,7 @@ def get_sdr_health(band: str | None = None):
         elif band in band_ranges:
             pod_health = _get_band_pod_health(band)
             if pod_health is not None:
+                pod_health["source"] = "pod"
                 _SDR_HEALTH_CACHE[cache_key] = (_time.time(), pod_health)
                 return pod_health
             # No heartbeat, no recordings, no pod fallback — storage is hung.
@@ -663,6 +672,7 @@ def get_sdr_health(band: str | None = None):
     except Exception as exc:
         status = f"error: {exc}"
     result = {
+        "source": "recording" if last_seen_at else "unknown",
         "band": band or "all",
         "last_seen_seconds": last_seen_seconds,
         "last_seen_at": last_seen_at,
@@ -761,7 +771,7 @@ def bulk_retranscribe(
     for rec in recs:
         if rec.text_path and os.path.exists(rec.text_path):
             try:
-                os.remove(rec.text_path)
+                unlink_artifact(rec.text_path)
             except OSError:
                 pass
         rec.transcript = None

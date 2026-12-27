@@ -8,6 +8,7 @@ import {
   AprsWeather,
 } from "../api/client";
 import { CallsignLink } from "../components/CallsignLink";
+import { APRS_SOURCES, aprsSource, packetSource, reportTime, stationPosition } from "../utils/aprs";
 import { formatDateTime } from "../utils/time";
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -39,17 +40,13 @@ function WeatherInline({ wx }: { wx: AprsWeather }) {
   return <span className="text-xs text-cyan-300">{parts.join(" \u00b7 ")}</span>;
 }
 
-function formatFrequency(hz: number): string {
-  return `${(hz / 1_000_000).toFixed(4)} MHz`;
-}
-
 function formatTime(ts: string | null): string {
-  return formatDateTime(ts);
+  const time = reportTime(ts);
+  return Number.isFinite(time) ? formatDateTime(new Date(time).toISOString()) : "—";
 }
 
-function formatPos(lat: number | null, lon: number | null): string {
-  if (lat == null || lon == null) return "\u2014";
-  return `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+function formatPos(pos: ReturnType<typeof stationPosition>): string {
+  return pos ? `${pos.latitude.toFixed(4)}, ${pos.longitude.toFixed(4)}` : "—";
 }
 
 const HOURS_OPTIONS = [
@@ -172,11 +169,9 @@ function WeatherCard({ station }: { station: AprsStation }) {
             WX
           </span>
         </div>
-        {station.last_heard && (
-          <span className="text-xs text-gray-500">
-            {formatTime(station.last_heard)}
-          </span>
-        )}
+        <span className="text-xs text-gray-400">
+          {APRS_SOURCES[aprsSource(station.source)].label}
+        </span>
       </div>
 
       {/* Temperature row */}
@@ -264,17 +259,9 @@ function WeatherCard({ station }: { station: AprsStation }) {
         )}
       </div>
 
-      {/* Position */}
-      {station.latitude != null && station.longitude != null && (
-        <div className="mt-3 pt-2 border-t border-gray-700 text-xs text-gray-500 font-mono">
-          {station.latitude.toFixed(4)}, {station.longitude.toFixed(4)}
-          {station.frequency_hz != null && (
-            <span className="ml-2 text-gray-600">
-              {formatFrequency(station.frequency_hz)}
-            </span>
-          )}
-        </div>
-      )}
+      <div className="mt-3 pt-2 border-t border-gray-700 text-xs text-gray-400">
+        Recorded {formatTime(station.last_heard)} · Position {formatPos(stationPosition(station))}
+      </div>
     </div>
   );
 }
@@ -285,14 +272,12 @@ function PacketsTab({
   callsign,
   setCallsign,
   hours,
-  setHours,
   page,
   setPage,
 }: {
   callsign: string;
   setCallsign: (v: string) => void;
   hours: number;
-  setHours: (v: number) => void;
   page: number;
   setPage: (v: number | ((p: number) => number)) => void;
 }) {
@@ -331,29 +316,16 @@ function PacketsTab({
               setCallsign(e.target.value);
               setPage(1);
             }}
-            placeholder="Filter callsign\u2026"
+            aria-label="Search APRS recording text"
+            placeholder="Search recording text…"
             className="bg-gray-800 border border-gray-600 rounded px-3 py-1.5 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-green-400 w-48"
           />
         </form>
 
-        <div className="flex gap-1">
-          {HOURS_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              onClick={() => {
-                setHours(opt.value);
-                setPage(1);
-              }}
-              className={`px-3 py-1.5 rounded text-sm font-medium transition-colors ${
-                hours === opt.value
-                  ? "bg-green-600 text-white"
-                  : "bg-gray-800 text-gray-300 hover:bg-gray-700"
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
+        <span className="self-center text-xs text-gray-400">
+          {data && `${total.toLocaleString()} matching recordings · ${packets.length} packets on this page. `}
+          Station exports ignore the search and may include both internet and RF records.
+        </span>
       </div>
 
       {isLoading && (
@@ -365,27 +337,30 @@ function PacketsTab({
 
       {!isLoading && !error && packets.length === 0 && (
         <div className="text-center py-16 text-gray-500">
-          No APRS packets found.
+          {total > 0 ? "No decoded APRS packets on this page." : "No matching APRS recordings."}
         </div>
       )}
 
       {!isLoading && packets.length > 0 && (
-        <>
-          <div className="overflow-x-auto rounded-lg border border-gray-700">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="bg-gray-800 text-gray-400 text-left">
-                  <th className="px-3 py-2 font-medium">Callsign</th>
-                  <th className="px-3 py-2 font-medium">Time</th>
-                  <th className="px-3 py-2 font-medium">Freq</th>
-                  <th className="px-3 py-2 font-medium">Position</th>
-                  <th className="px-3 py-2 font-medium">Speed/Crs</th>
-                  <th className="px-3 py-2 font-medium">Alt ft</th>
-                  <th className="px-3 py-2 font-medium">Comment / Data</th>
-                </tr>
-              </thead>
-              <tbody>
-                {packets.map((p, i) => (
+        <div className="overflow-x-auto rounded-lg border border-gray-700">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-gray-800 text-gray-400 text-left">
+                <th className="px-3 py-2 font-medium">Callsign</th>
+                <th className="px-3 py-2 font-medium">Recorded</th>
+                <th className="px-3 py-2 font-medium">Source</th>
+                <th className="px-3 py-2 font-medium">Position</th>
+                <th className="px-3 py-2 font-medium">Speed / Wind</th>
+                <th className="px-3 py-2 font-medium">Alt ft / Temp</th>
+                <th className="px-3 py-2 font-medium">Comment / Data</th>
+              </tr>
+            </thead>
+            <tbody>
+              {packets.map((p, i) => {
+                const position = stationPosition(p);
+                const isStatus = p.packet?.split(":", 2)[1]?.startsWith(">");
+                const comment = position || isStatus ? p.comment : null;
+                return (
                   <tr
                     key={`${p.id}-${i}`}
                     className="border-t border-gray-700 hover:bg-gray-800/50"
@@ -405,19 +380,17 @@ function PacketsTab({
                       {formatTime(p.timestamp)}
                     </td>
                     <td className="px-3 py-2 text-gray-400 whitespace-nowrap">
-                      {p.frequency_hz
-                        ? formatFrequency(p.frequency_hz)
-                        : "\u2014"}
+                      {packetSource(p)}
                     </td>
                     <td className="px-3 py-2 font-mono text-xs text-gray-300 whitespace-nowrap">
-                      {formatPos(p.latitude, p.longitude)}
+                      {formatPos(position)}
                     </td>
                     <td className="px-3 py-2 text-gray-400 whitespace-nowrap">
                       {p.is_weather
                         ? p.weather?.wind_speed_mph != null
                           ? `${p.weather.wind_speed_mph}mph ${p.weather.wind_dir_deg != null ? `${p.weather.wind_dir_deg}\u00b0` : ""}`
                           : "\u2014"
-                        : p.speed_kt != null
+                        : position && p.speed_kt != null
                           ? `${p.speed_kt}kt ${p.course != null ? `${p.course}\u00b0` : ""}`
                           : "\u2014"}
                     </td>
@@ -426,47 +399,41 @@ function PacketsTab({
                         ? p.weather?.temp_f != null
                           ? `${p.weather.temp_f}\u00b0F`
                           : "\u2014"
-                        : (p.altitude_ft ?? "\u2014")}
+                        : position ? (p.altitude_ft ?? "—") : "—"}
                     </td>
                     <td className="px-3 py-2 text-gray-300 max-w-sm">
                       {p.is_weather && p.weather ? (
                         <WeatherInline wx={p.weather} />
-                      ) : p.comment ? (
-                        p.comment
-                      ) : (
-                        <span className="text-gray-600 font-mono text-xs break-all">
-                          {p.packet}
-                        </span>
-                      )}
+                      ) : comment || "—"}
                     </td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
 
-          {totalPages > 1 && (
-            <div className="flex justify-between items-center mt-4 text-sm text-gray-400">
-              <button
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                disabled={page <= 1}
-                className="px-3 py-1 rounded bg-gray-800 disabled:opacity-40 hover:bg-gray-700"
-              >
-                Previous
-              </button>
-              <span>
-                Page {page} of {totalPages}
-              </span>
-              <button
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                disabled={page >= totalPages}
-                className="px-3 py-1 rounded bg-gray-800 disabled:opacity-40 hover:bg-gray-700"
-              >
-                Next
-              </button>
-            </div>
-          )}
-        </>
+      {data && totalPages > 1 && (
+        <div className="flex justify-between items-center mt-4 text-sm text-gray-400">
+          <button
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            disabled={page <= 1}
+            className="px-3 py-1 rounded bg-gray-800 disabled:opacity-40 hover:bg-gray-700"
+          >
+            Previous
+          </button>
+          <span>
+            Page {page} of {totalPages}
+          </span>
+          <button
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            disabled={page >= totalPages}
+            className="px-3 py-1 rounded bg-gray-800 disabled:opacity-40 hover:bg-gray-700"
+          >
+            Next
+          </button>
+        </div>
       )}
     </>
   );
@@ -502,7 +469,7 @@ function WeatherTab({ hours }: { hours: number }) {
 
       {!isLoading && !error && wxStations.length === 0 && (
         <div className="text-center py-16 text-gray-500">
-          No APRS weather stations heard in the last {hours < 168 ? `${hours}h` : "7d"}.
+          No APRS weather reports in the last {hours < 168 ? `${hours}h` : "7d"}.
         </div>
       )}
 
@@ -544,26 +511,10 @@ export default function APRSPage() {
     ).length;
   }, [stationsData]);
 
-  // Packets count (from same query the PacketsTab uses, but only for header display)
-  const { data: packetsData } = useQuery({
-    queryKey: ["aprs-packets", callsign, hours, page],
-    queryFn: () =>
-      listAprsPackets({
-        callsign: callsign.trim() || undefined,
-        hours,
-        page,
-        limit: 50,
-      }),
-    staleTime: 30_000,
-    enabled: tab === "packets",
-  });
-
-  const totalPackets = packetsData?.total ?? 0;
-
   return (
     <div>
       {/* Header */}
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div className="flex items-center gap-4">
           <h1 className="text-2xl font-bold">APRS</h1>
 
@@ -578,11 +529,6 @@ export default function APRSPage() {
               }`}
             >
               Packets
-              {tab === "packets" && totalPackets > 0 && (
-                <span className="ml-1.5 text-xs opacity-75">
-                  ({totalPackets.toLocaleString()})
-                </span>
-              )}
             </button>
             <button
               onClick={() => setTab("weather")}
@@ -609,7 +555,7 @@ export default function APRSPage() {
         </div>
 
         {/* Export buttons + hours selector (shared) */}
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {tab === "packets" && (
             <div className="flex gap-1">
               <a
@@ -659,7 +605,6 @@ export default function APRSPage() {
           callsign={callsign}
           setCallsign={setCallsign}
           hours={hours}
-          setHours={setHours}
           page={page}
           setPage={setPage}
         />

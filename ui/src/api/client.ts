@@ -136,8 +136,8 @@ export interface WaveformData {
   sample_rate: number;
 }
 
-export async function browseFiles(params: BrowseParams): Promise<BrowseResponse> {
-  const { data } = await api.get("/files/browse", { params });
+export async function browseFiles(params: BrowseParams, signal?: AbortSignal): Promise<BrowseResponse> {
+  const { data } = await api.get("/files/browse", { params, signal });
   return data;
 }
 
@@ -170,8 +170,8 @@ export async function searchText(params: {
   has_transcript?: boolean;
   tag?: string;
   page?: number;
-}): Promise<SearchResponse> {
-  const { data } = await api.get("/search/text", { params });
+}, signal?: AbortSignal): Promise<SearchResponse> {
+  const { data } = await api.get("/search/text", { params, signal });
   return data;
 }
 
@@ -187,25 +187,15 @@ export async function bulkDeleteFiles(
   return data;
 }
 
-export interface BulkDeleteFilteredParams {
-  mode?: "cw" | "voice";
-  frequency_min?: number;
-  frequency_max?: number;
-  q?: string;
-  callsign?: string;
-  date_from?: string;
-  date_to?: string;
-  duration_min?: number;
-  duration_max?: number;
-  has_transcript?: boolean;
-  transcript_pending?: boolean;
+export interface BulkDeleteFilteredParams extends Omit<BrowseParams, "page" | "limit"> {
+  expected_count?: number;
   dry_run?: boolean;
 }
 
 export async function bulkDeleteFilteredFiles(
   params: BulkDeleteFilteredParams
 ): Promise<{ matched: number; deleted: number }> {
-  const { data } = await api.post("/files/bulk-delete-filtered", params);
+  const { data } = await api.post("/files/bulk-delete-browse", params);
   return data;
 }
 
@@ -365,6 +355,7 @@ export interface AprsStation {
 }
 
 export interface AprsPacket {
+  source?: string;
   callsign: string;
   path: string;
   latitude: number | null;
@@ -394,6 +385,7 @@ export interface AprsPacketsResponse {
 }
 
 export interface AprsTrackPosition {
+  source?: string;
   lat: number;
   lon: number;
   timestamp: string | null;

@@ -3,15 +3,20 @@ import L from "leaflet";
 import { useState, useMemo, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { MapContainer, TileLayer, CircleMarker, Marker, Popup, Polyline, Circle, Rectangle, Tooltip, useMap } from "react-leaflet";
-import { listAllRepeaters, listAprsStations, listAprsTracks, getStationCenter, listVoiceCallsigns, listAircraft, listAisVessels, fetchSatellitePositions, browseFiles, getSpotMap, RepeaterEntry, AprsStation, AprsTrack, VoiceCallsign, AircraftEntry, VesselEntry, SatelliteData } from "../api/client";
+import { listAllRepeaters, listAprsStations, listAprsTracks, getStationCenter, listVoiceCallsigns, listAircraft, listAisVessels, fetchSatellitePositions, browseFiles, getSpotMap, RepeaterEntry, VoiceCallsign, AircraftEntry, VesselEntry, SatelliteData } from "../api/client";
 import { CallsignLink } from "../components/CallsignLink";
+import {
+  APRS_SOURCES, aprsSource, historyDots, mapStations, reportTime,
+  validCoordinates, type LocatedStation,
+} from "../utils/aprs";
 import { formatDateTime } from "../utils/time";
 
 function formatFrequency(hz: number): string {
   return `${(hz / 1_000_000).toFixed(4)} MHz`;
 }
 
-const DEFAULT_CENTER: [number, number] = [39.0, -77.0];
+const DEFAULT_CENTER: [number, number] = [0, 0];
+const APRS_HOURS = 24;
 const DEFAULT_ZOOM = 9;
 const RADIUS_OPTIONS = [25, 50, 100, 150, 200, 300];
 
@@ -29,30 +34,6 @@ const BAND_COLORS: Record<string, string> = {
   "12m": "#9b59b6",
   "10m": "#e91e63",
 };
-
-/** Map APRS symbol code to a display label + marker color */
-function aprsSymbolInfo(packet: string): { label: string; color: string } {
-  // Parse the symbol table char and symbol code from uncompressed APRS position
-  // Format: !DDMM.mmN<table>DDDMM.mmW<code> or similar data-type prefix
-  const m = packet.match(/[!=@/\\]\d{4}\.\d+[NS](.)(\d{5}\.\d+[EW])(.)/) ;
-  if (!m) return { label: "", color: "#60a5fa" };
-  const symbolCode = m[3];
-  switch (symbolCode) {
-    case ">": return { label: "car", color: "#f97316" };      // car/vehicle
-    case "[": return { label: "person", color: "#a78bfa" };    // jogger/person
-    case "-": return { label: "house", color: "#78716c" };     // house
-    case "_": return { label: "WX", color: "#22d3ee" };        // weather station
-    case "R": return { label: "repeater", color: "#22c55e" };  // repeater
-    case "k": return { label: "truck", color: "#fb923c" };     // truck
-    case "b": return { label: "bike", color: "#34d399" };      // bicycle
-    case "Y": return { label: "yacht", color: "#3b82f6" };     // boat
-    case "s": return { label: "boat", color: "#2563eb" };      // ship
-    case "a": return { label: "ambulance", color: "#ef4444" }; // ambulance
-    case "f": return { label: "fire", color: "#dc2626" };      // fire truck
-    case "U": return { label: "bus", color: "#eab308" };       // bus
-    default: return { label: symbolCode, color: "#60a5fa" };
-  }
-}
 
 /** Compute Maidenhead grid square boundaries for 4-char grids visible in the current viewport */
 function computeGridSquares(bounds: L.LatLngBounds): { label: string; bounds: [[number, number], [number, number]] }[] {
@@ -155,11 +136,18 @@ function MapPage() {
   const [showGridSquares, setShowGridSquares] = useState(false);
   const [showHfContacts, setShowHfContacts] = useState(false);
 
-  const { data: stationCenter, isLoading: centerLoading } = useQuery({
+  const [sourceFilter, setSourceFilter] = useState("all");
+  const [showHistory, setShowHistory] = useState(false);
+  const historyEnabled = showHistory && sourceFilter !== "off";
+
+  const { data: configuredCenter, isLoading: centerLoading } = useQuery({
     queryKey: ["station-center"],
     queryFn: getStationCenter,
     staleTime: Infinity,
   });
+
+  const stationCenter = configuredCenter && validCoordinates(configuredCenter.latitude, configuredCenter.longitude)
+    ? configuredCenter : null;
 
   const { data: repeaters = [], isLoading: repLoading, error: repError } = useQuery({
     queryKey: ["repeaters-map"],
@@ -167,15 +155,17 @@ function MapPage() {
     staleTime: 5 * 60 * 1000,
   });
 
-  const { data: aprsData, isLoading: aprsLoading } = useQuery({
+  const { data: aprsData, isLoading: aprsLoading, error: aprsError, dataUpdatedAt: asOf } = useQuery({
     queryKey: ["aprs-stations-map"],
-    queryFn: () => listAprsStations(24),
+    queryFn: () => listAprsStations(APRS_HOURS),
+    enabled: sourceFilter !== "off",
     staleTime: 2 * 60 * 1000,
   });
 
-  const { data: tracksData } = useQuery({
+  const { data: tracksData, isLoading: tracksLoading, error: tracksError } = useQuery({
     queryKey: ["aprs-tracks-map"],
-    queryFn: () => listAprsTracks(24),
+    queryFn: () => listAprsTracks(APRS_HOURS),
+    enabled: historyEnabled,
     staleTime: 5 * 60 * 1000,
   });
 
@@ -265,10 +255,12 @@ function MapPage() {
     ? `${radarMeta.host}${latestFrame.path}/256/{z}/{x}/{y}/8/1_1.png`
     : null;
 
-  const aprsTracks = (tracksData?.tracks ?? []) as AprsTrack[];
-  const aprsStations = (aprsData?.stations ?? []).filter(
-    (s) => s.latitude != null && s.longitude != null
-  );
+  const aprsStations = useMemo(() => mapStations(
+    aprsData?.stations ?? [], asOf, APRS_HOURS, sourceFilter
+  ), [aprsData, asOf, sourceFilter]);
+  const dots = useMemo(() => historyEnabled && !tracksError && !aprsError
+    ? historyDots(tracksData?.tracks ?? [], aprsStations, asOf, APRS_HOURS, sourceFilter)
+    : [], [historyEnabled, tracksError, aprsError, tracksData, aprsStations, asOf, sourceFilter]);
   const aircraft = (aircraftData?.aircraft ?? []).filter(
     (a) => a.lat != null && a.lon != null
   );
@@ -288,7 +280,7 @@ function MapPage() {
     };
   }, [activeFreqs]);
 
-  const isLoading = repLoading || aprsLoading || centerLoading;
+  const isLoading = repLoading || centerLoading;
 
   const center: [number, number] = stationCenter
     ? [stationCenter.latitude, stationCenter.longitude]
@@ -296,9 +288,9 @@ function MapPage() {
 
   return (
     <div>
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex flex-wrap items-center gap-3 justify-between mb-4">
         <h1 className="text-2xl font-bold">Map</h1>
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           {stationCenter && (
             <div className="flex items-center gap-2 text-sm text-gray-400">
               <label className="flex items-center gap-1.5 cursor-pointer">
@@ -388,7 +380,7 @@ function MapPage() {
           </label>
           {!isLoading && (
             <div className="text-sm text-gray-400">
-              {repeaters.length} repeaters · {aprsStations.length} APRS
+              {repeaters.length} repeaters
               {showVoiceCallsigns && voiceCallsignsData ? ` · ${voiceCallsignsData.stations.length} voice` : ""}
               {showAircraft && aircraftData ? ` · ${aircraft.length}/${aircraftData.total_raw ?? aircraftData.total} aircraft` : ""}
               {showSatellites && satellites.length > 0 ? ` · ${satellites.length} sat` : ""}
@@ -410,6 +402,57 @@ function MapPage() {
 
       {!isLoading && (
         <>
+          <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg bg-gray-800 px-3 py-2 text-sm">
+            <label className="flex items-center gap-2">
+              APRS · {APRS_HOURS}h
+              <select
+                className="rounded border border-gray-600 bg-gray-900 px-2 py-1"
+                aria-label="Source of each station’s displayed APRS report"
+                value={sourceFilter}
+                onChange={(event) => {
+                  setSourceFilter(event.target.value);
+                  setShowHistory(false);
+                }}
+              >
+                <option value="all">All sources</option>
+                {Object.entries(APRS_SOURCES).map(([key, source]) => (
+                  <option value={key} key={key}>{source.label}</option>
+                ))}
+                <option value="off">Hide APRS</option>
+              </select>
+            </label>
+            {sourceFilter !== "off" && (
+              <>
+                <span role="status" className="text-gray-300">
+                  {aprsLoading ? "Loading APRS…" : aprsError && !aprsData ? "APRS unavailable" : (
+                    <>{aprsStations.length} of {aprsData?.stations.length ?? 0} stations mapped · snapshot {formatDateTime(new Date(asOf).toISOString())}</>
+                  )}
+                  {aprsError && aprsData && " · refresh failed"}
+                </span>
+                {Object.entries(APRS_SOURCES).map(([key, source]) => (
+                  <span key={key} className="flex items-center gap-1 text-xs text-gray-300">
+                    <span className="h-3 w-3 rounded-full" style={{ backgroundColor: source.color }} />
+                    {source.label}
+                  </span>
+                ))}
+                <label className="flex items-center gap-1.5 text-xs text-gray-300">
+                  <input
+                    type="checkbox"
+                    checked={historyEnabled}
+                    disabled={!historyEnabled && (!aprsStations.length || !!aprsError)}
+                    onChange={(event) => setShowHistory(event.target.checked)}
+                  />
+                  Earlier points
+                </label>
+                {historyEnabled && (
+                  <span role="status" className="text-xs text-gray-300">
+                    {tracksError || aprsError ? "History unavailable" : tracksLoading ? "Loading history…"
+                      : `${dots.length} earlier locations · hollow dots · partial history`}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
           <div className="flex flex-wrap gap-4 mb-3 text-xs text-gray-400">
             <span className="flex items-center gap-1">
               <span className="inline-block w-3 h-3 rounded-full bg-green-400 opacity-90" />
@@ -422,18 +465,6 @@ function MapPage() {
             <span className="flex items-center gap-1">
               <span className="inline-block w-3 h-3 rounded-full bg-orange-400 opacity-80" />
               Digital repeater
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="inline-block w-3 h-3 rounded-full bg-blue-400 opacity-80" />
-              APRS station (24h)
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="inline-block w-8 h-0.5 bg-blue-300 opacity-60" />
-              APRS track
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="inline-block w-3 h-3 rounded-full bg-cyan-400 opacity-80" />
-              WX station (24h)
             </span>
             {showRadar && (
               <span className="flex items-center gap-1">
@@ -489,7 +520,7 @@ function MapPage() {
             <MapContainer
               key={`${center[0]},${center[1]}`}
               center={center}
-              zoom={DEFAULT_ZOOM}
+              zoom={stationCenter ? DEFAULT_ZOOM : 2}
               style={{ height: "100%", width: "100%" }}
             >
               <TileLayer
@@ -539,15 +570,17 @@ function MapPage() {
                   />
                 );
               })}
-              {aprsTracks.map((track) => (
-                <Polyline
-                  key={`track-${track.callsign}`}
-                  positions={track.positions.map((p) => [p.lat, p.lon])}
-                  pathOptions={{ color: "#93c5fd", weight: 2, opacity: 0.6 }}
+              {dots.map((point) => (
+                <CircleMarker
+                  key={point.join(",")}
+                  center={point}
+                  radius={3}
+                  interactive={false}
+                  pathOptions={{ color: "#475569", weight: 1.5, fill: false }}
                 />
               ))}
               {aprsStations.map((s) => (
-                <AprsMarker key={s.callsign} s={s} symbolInfo={aprsSymbolInfo(s.packet)} />
+                <AprsMarker key={s.callsign} s={s} />
               ))}
               {showVoiceCallsigns && (voiceCallsignsData?.stations ?? []).map((s) => (
                 <VoiceCallsignMarker key={s.callsign} s={s} />
@@ -670,116 +703,74 @@ function formatWindDir(deg: number | null): string {
   return dirs[Math.round(deg / 45) % 8];
 }
 
-/** Map APRS symbol labels to visual shapes for the marker */
-const APRS_SYMBOL_SHAPES: Record<string, { emoji: string }> = {
-  car: { emoji: "\u{1F697}" },
-  person: { emoji: "\u{1F6B6}" },
-  house: { emoji: "\u{1F3E0}" },
-  WX: { emoji: "\u{26C5}" },
-  repeater: { emoji: "\u{1F4E1}" },
-  truck: { emoji: "\u{1F69A}" },
-  bike: { emoji: "\u{1F6B2}" },
-  yacht: { emoji: "\u26F5" },
-  boat: { emoji: "\u{1F6A2}" },
-  ambulance: { emoji: "\u{1F691}" },
-  fire: { emoji: "\u{1F692}" },
-  bus: { emoji: "\u{1F68C}" },
+// Only interpret symbols from the primary table. Overlays and the alternate
+// table can give the same character a different meaning.
+const APRS_SYMBOLS: Record<string, string> = {
+  ">": "Car", "[": "Person", "-": "House", R: "Recreational vehicle", k: "Truck", b: "Bike",
+  Y: "Yacht", s: "Boat", a: "Ambulance", f: "Fire truck", U: "Bus",
 };
 
-function AprsMarker({ s, symbolInfo }: { s: AprsStation; symbolInfo: { label: string; color: string } }) {
-  if (s.latitude == null || s.longitude == null) return null;
+function AprsMarker({ s }: { s: LocatedStation }) {
+  const source = APRS_SOURCES[aprsSource(s.source)];
+  const symbolLabel = s.table === "/" ? APRS_SYMBOLS[s.symbol] : undefined;
   const isWx = s.is_weather === true;
-  const isNet = s.source === "aprs-is";
-  const color = isWx ? "#22d3ee" : isNet ? "#a78bfa" : symbolInfo.color;
   const wx = s.weather;
-  const symbolShape = APRS_SYMBOL_SHAPES[symbolInfo.label];
-
-  // Use a divIcon with emoji for recognized symbols, CircleMarker for others
-  if (symbolShape && !isWx) {
-    const icon = L.divIcon({
-      html: `<div style="font-size:18px;line-height:1;filter:drop-shadow(0 1px 2px rgba(0,0,0,0.8));${isNet ? "opacity:0.55;" : ""}">${symbolShape.emoji}</div>`,
-      className: "",
-      iconSize: [22, 22],
-      iconAnchor: [11, 11],
-      popupAnchor: [0, -12],
-    });
-    return (
-      <Marker position={[s.latitude, s.longitude]} icon={icon}>
-        <Popup>
-          <AprsPopupContent s={s} isWx={isWx} wx={wx} symbolLabel={symbolInfo.label} />
-        </Popup>
-      </Marker>
-    );
-  }
-
   return (
     <CircleMarker
       center={[s.latitude, s.longitude]}
       radius={7}
-      pathOptions={{ color, fillColor: color, fillOpacity: 0.8, weight: 1.5 }}
+      pathOptions={{ color: "#1e293b", fillColor: source.color, fillOpacity: 0.95, weight: 1.5 }}
     >
+      <Tooltip>{s.callsign} · {source.label}{isWx ? " · WX" : ""}</Tooltip>
       <Popup>
-        <AprsPopupContent s={s} isWx={isWx} wx={wx} symbolLabel={symbolInfo.label} />
+        <div className="text-sm">
+          <div className="flex items-center gap-1">
+            <CallsignLink callsign={s.callsign} className="font-bold hover:underline" />
+            {isWx && <span className="text-xs text-cyan-600 font-semibold">WX</span>}
+            {symbolLabel && !isWx && (
+              <span className="text-xs text-gray-500">[{symbolLabel}]</span>
+            )}
+          </div>
+          <div>{source.label}</div>
+          <div className="text-gray-600 text-xs">
+            {s.latitude.toFixed(4)}, {s.longitude.toFixed(4)}
+          </div>
+          {isWx && wx ? (
+            <div className="mt-1 space-y-0.5">
+              {wx.temp_f != null && <div>Temp: {wx.temp_f.toFixed(1)} F</div>}
+              {(wx.wind_speed_mph != null || wx.wind_dir_deg != null) && (
+                <div>
+                  Wind:{" "}
+                  {wx.wind_dir_deg != null ? `${formatWindDir(wx.wind_dir_deg)} (${wx.wind_dir_deg}) ` : ""}
+                  {wx.wind_speed_mph != null ? `${wx.wind_speed_mph} mph` : ""}
+                  {wx.wind_gust_mph != null ? ` gusts ${wx.wind_gust_mph} mph` : ""}
+                </div>
+              )}
+              {wx.humidity_pct != null && <div>Humidity: {wx.humidity_pct}%</div>}
+              {wx.pressure_mbar != null && <div>Pressure: {wx.pressure_mbar.toFixed(1)} mbar</div>}
+              {wx.rain_1h_in != null && wx.rain_1h_in > 0 && <div>Rain (1h): {wx.rain_1h_in.toFixed(2)} in</div>}
+              {wx.rain_24h_in != null && wx.rain_24h_in > 0 && <div>Rain (24h): {wx.rain_24h_in.toFixed(2)} in</div>}
+            </div>
+          ) : (
+            <>
+              {s.speed_kt != null && (
+                <div>{s.speed_kt} kt {s.course != null ? `@ ${s.course}` : ""}</div>
+              )}
+              {s.altitude_ft != null && <div>{s.altitude_ft} ft</div>}
+              {s.comment && <div className="mt-1 text-xs">{s.comment}</div>}
+            </>
+          )}
+          <div className="text-gray-500 text-xs mt-1">
+            Position recorded {formatDateTime(new Date(reportTime(s.last_heard)).toISOString())}
+          </div>
+          <div className="mt-1">
+            <a href={`/callsign/${s.callsign}`} className="text-xs text-blue-600 hover:underline">Activity</a>
+            {" · "}
+            <a href={`/browse?callsign=${s.callsign}`} className="text-xs text-blue-600 hover:underline">Recordings</a>
+          </div>
+        </div>
       </Popup>
     </CircleMarker>
-  );
-}
-
-function AprsPopupContent({ s, isWx, wx, symbolLabel }: {
-  s: AprsStation;
-  isWx: boolean;
-  wx: AprsStation["weather"];
-  symbolLabel: string;
-}) {
-  return (
-    <div className="text-sm">
-      <div className="flex items-center gap-1">
-        <CallsignLink callsign={s.callsign} className="font-bold hover:underline" />
-        {isWx && <span className="text-xs text-cyan-600 font-semibold">WX</span>}
-        {symbolLabel && !isWx && (
-          <span className="text-xs text-gray-500">[{symbolLabel}]</span>
-        )}
-      </div>
-      {s.frequency_hz && <div>{formatFrequency(s.frequency_hz)}</div>}
-      <div className="text-gray-600 text-xs">
-        {s.latitude!.toFixed(4)}, {s.longitude!.toFixed(4)}
-      </div>
-      {isWx && wx ? (
-        <div className="mt-1 space-y-0.5">
-          {wx.temp_f != null && <div>Temp: {wx.temp_f.toFixed(1)} F</div>}
-          {(wx.wind_speed_mph != null || wx.wind_dir_deg != null) && (
-            <div>
-              Wind:{" "}
-              {wx.wind_dir_deg != null ? `${formatWindDir(wx.wind_dir_deg)} (${wx.wind_dir_deg}) ` : ""}
-              {wx.wind_speed_mph != null ? `${wx.wind_speed_mph} mph` : ""}
-              {wx.wind_gust_mph != null ? ` gusts ${wx.wind_gust_mph} mph` : ""}
-            </div>
-          )}
-          {wx.humidity_pct != null && <div>Humidity: {wx.humidity_pct}%</div>}
-          {wx.pressure_mbar != null && <div>Pressure: {wx.pressure_mbar.toFixed(1)} mbar</div>}
-          {wx.rain_1h_in != null && wx.rain_1h_in > 0 && <div>Rain (1h): {wx.rain_1h_in.toFixed(2)} in</div>}
-          {wx.rain_24h_in != null && wx.rain_24h_in > 0 && <div>Rain (24h): {wx.rain_24h_in.toFixed(2)} in</div>}
-        </div>
-      ) : (
-        <>
-          {s.speed_kt != null && (
-            <div>{s.speed_kt} kt {s.course != null ? `@ ${s.course}` : ""}</div>
-          )}
-          {s.altitude_ft != null && <div>{s.altitude_ft} ft</div>}
-          {s.comment && <div className="mt-1 text-xs">{s.comment}</div>}
-        </>
-      )}
-      {s.last_heard && (
-        <div className="text-gray-500 text-xs mt-1">
-          {formatDateTime(s.last_heard)}
-        </div>
-      )}
-      <div className="mt-1">
-        <a href={`/callsign/${s.callsign}`} className="text-xs text-blue-600 hover:underline">Activity</a>
-        {" · "}
-        <a href={`/browse?callsign=${s.callsign}`} className="text-xs text-blue-600 hover:underline">Recordings</a>
-      </div>
-    </div>
   );
 }
 

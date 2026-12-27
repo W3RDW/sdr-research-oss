@@ -1,13 +1,12 @@
 """
-Regression tests for transcript hallucination detection and CW auto-delete.
+Regression tests for transcript hallucination detection and CW preservation.
 
 Whisper given silent / near-silent audio commonly emits closing-banter
 phrases learned from YouTube training data ("Thank you for watching",
 "Please subscribe", etc). These tests cover the multi-sentence variants
 that surface in production.
 
-The CW auto-delete tests cover the 1-2s narrow-SSB-misclassified-as-CW
-records where the decoder fails to extract Morse.
+CW tests cover ambiguous output while keeping the audio for review.
 """
 
 import pytest
@@ -73,7 +72,7 @@ def test_real_speech_not_flagged(text):
     assert is_no_speech_transcript(text) is False, f"false positive on: {text!r}"
 
 
-# ── CW auto-delete ─────────────────────────────────────────────────────────
+# ── CW preservation ─────────────────────────────────────────────────────────
 
 # ── CW dots-only-noise callsign rejection ─────────────────────────────────
 
@@ -114,41 +113,14 @@ def test_real_callsigns_still_valid(real_callsign):
     )
 
 
-@pytest.mark.parametrize("mode,duration,transcript,expected", [
-    # Should delete: short CW with failed/empty decode
-    ("cw", 1.5, None, True),
-    ("cw", 1.5, "", True),
-    ("cw", 2.0, "[no decodable cw]", True),
-    ("cw", 2.9, "[CW decode failed]", True),
-    # Should keep: long CW (might be real even if decoder failed)
-    ("cw", 5.0, None, False),
-    ("cw", 10.0, "[no decodable cw]", False),
-    # Should keep: CW with actual transcript
-    ("cw", 1.5, "DE K1ABC", False),
-    ("cw", 0.5, "QRZ", False),
-    # Other modes: never delete via this path
-    ("voice", 1.0, None, False),
-    ("aprs", 0.5, "", False),
-    ("pager", 1.0, None, False),
-    # Edge: missing duration
-    ("cw", None, None, False),
-    # NEW: dot-only-Morse noise transcripts get deleted regardless of duration
-    # Actual production transcripts pulled from the UI's "Similar Transcripts"
-    ("cw", 60.0, "SEIS EES5EIIHEEIHESSEEEESEES ESEEE HIIIHEE I SIE5H55", True),
-    ("cw", 30.0, "5EE5EEIIE5ESEIIIH HS ISH55E HIS 5IS55 ISS 5IEIIE5HEHI", True),
-    ("cw", 120.0, "S EISEIISH5SS5 E5SEI5E I5IEISEIEEIEES5IISE", True),
-    ("cw", 5.0, "ISS 5HE5 SS5HIISE5II ISEIHIEE55ES HSSI5IESS5EHS", True),
-    ("cw", 2.0, "HS ISS ESI", True),
-    ("cw", 10.0, "SEE55S ISSES", True),
-    # Short legit Morse still kept (under noise-min-length threshold)
-    ("cw", 1.0, "SOS", False),
-    ("cw", 1.0, "HI HI", False),
-    ("cw", 1.0, "EE", False),
-    # Real CW with non-dots chars stays
-    ("cw", 60.0, "DE K1ABC TU 73", False),
-    ("cw", 30.0, "CQ CQ DE W1AW K", False),
-])
-def test_should_auto_delete_failed_cw(mode, duration, transcript, expected):
-    from app.services.indexer import should_auto_delete_failed_cw
-    assert should_auto_delete_failed_cw(mode, duration, transcript) is expected, \
-        f"failed: mode={mode!r} dur={duration!r} txt={transcript!r}"
+@pytest.mark.parametrize("text", ["SEIS EES5EIIHEEIHESSEEEESEES", "5EE5EEIIE5ESEIIIH", "HS ISS ESI"])
+def test_dot_noise_is_a_negative_result_not_a_delete_instruction(text):
+    from app.services.indexer import decoded_text
+    assert decoded_text("cw", text) == "[no decodable cw]"
+    assert decoded_text("voice", text) == text
+
+
+@pytest.mark.parametrize("text", [None, "EE", "HI HI", "SOS", "CQ TEST", "DE K1ABC TU 73"])
+def test_short_morse_and_pending_are_preserved(text):
+    from app.services.indexer import decoded_text
+    assert decoded_text("cw", text) == text

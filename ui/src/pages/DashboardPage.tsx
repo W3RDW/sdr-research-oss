@@ -1,15 +1,7 @@
-import { useState, useEffect, useRef } from "react";
+import { lazy, memo, Suspense, useState, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  Cell,
-} from "recharts";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 import {
   getStats,
   getSdrHealth,
@@ -345,13 +337,17 @@ function LiveActivityFeed({ recordings, isLoading, connected }: { recordings: Re
 
 // ── HF Band Conditions Panel ─────────────────────────────────────────
 
+// Start the dashboard queries before downloading Recharts. The table can
+// render independently, including when the chart chunk cannot be loaded.
+const HfBandChart = lazy(() => import("../components/HfBandChart"));
+
 interface BandConditionRow {
   band: string;
   count: number;
   farthest_km: number;
 }
 
-function HfBandConditions({
+const HfBandConditions = memo(function HfBandConditions({
   spotStats,
   isLoading,
 }: {
@@ -400,52 +396,15 @@ function HfBandConditions({
   const bands = Array.from(bandMap.values()).sort((a, b) => b.count - a.count);
   const maxCount = Math.max(...bands.map((b) => b.count), 1);
 
-  // Also build data for Recharts bar chart
-  const chartData = bands.map((b) => ({
-    band: b.band,
-    spots: b.count,
-    fill:
-      b.count > 5
-        ? "#22c55e"
-        : b.count > 0
-          ? "#eab308"
-          : "#4b5563",
-  }));
-
   return (
     <div>
-      {/* Mini bar chart */}
-      <div className="h-32 mb-4">
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={chartData} margin={{ top: 4, right: 4, left: -20, bottom: 0 }}>
-            <XAxis
-              dataKey="band"
-              tick={{ fill: "#9ca3af", fontSize: 10 }}
-              axisLine={false}
-              tickLine={false}
-            />
-            <YAxis
-              tick={{ fill: "#6b7280", fontSize: 9 }}
-              axisLine={false}
-              tickLine={false}
-            />
-            <Tooltip
-              contentStyle={{
-                backgroundColor: "#1f2937",
-                border: "1px solid #374151",
-                borderRadius: "6px",
-                fontSize: "12px",
-              }}
-              labelStyle={{ color: "#e5e7eb" }}
-            />
-            <Bar dataKey="spots" radius={[3, 3, 0, 0]}>
-              {chartData.map((entry, i) => (
-                <Cell key={i} fill={entry.fill} />
-              ))}
-            </Bar>
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
+      <ErrorBoundary fallback={<p className="mb-4 text-sm text-gray-400">Chart unavailable</p>}>
+        <div className="h-32 mb-4">
+          <Suspense fallback={<div className="h-full rounded bg-gray-700/50 animate-pulse" />}>
+            <HfBandChart bands={bands} />
+          </Suspense>
+        </div>
+      </ErrorBoundary>
 
       {/* Band table */}
       <div className="space-y-1">
@@ -494,7 +453,7 @@ function HfBandConditions({
       </div>
     </div>
   );
-}
+});
 
 // ── Quick Stats Row ──────────────────────────────────────────────────
 

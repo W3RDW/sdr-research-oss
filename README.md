@@ -6,7 +6,7 @@ radio operators, signal hunters, and people who want to know what's on the air.
 Plug in an RTL-SDR (or Airspy, or RX888), point it at a band, and get:
 
 - **Continuous recording** — energy-detected FM/AM voice + CW + APRS bursts written as WAVs
-- **Whisper transcription** of every voice clip (optional, GPU-accelerated)
+- **Local transcription** with Whisper or a Nemotron adapter, including retries and model provenance
 - **AI tagging** of transcripts via local Ollama (optional)
 - **APRS map** with great-circle paths from packet decoder
 - **FT8 / WSPR spot logging** with worldwide map
@@ -45,7 +45,7 @@ sdr-research-oss/
 ├── decoders/               Containerized signal decoders
 │   ├── unified-sdr/        GNURadio flowgraph: energy detector → FM/CW/APRS slots
 │   ├── aprs/  cw/          multimon-ng wrappers
-│   ├── voice/              Whisper STT (CPU or GPU)
+│   ├── voice/              Whisper (CPU or GPU) or local Nemotron STT
 │   ├── pager/  eas/        POCSAG, SAME alert decoders
 │   ├── acars/  vdl2/       Aircraft data link decoders
 │   ├── sstv/               Slow-scan TV image decoder
@@ -170,3 +170,7 @@ PRs welcome. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 ## License
 
 [MIT](LICENSE).
+
+## Capture and decoder operation
+
+See [receiver recovery, recording retention and local speech recognition](docs/receiver-recovery.md) for configuration, failure behavior and verification.
