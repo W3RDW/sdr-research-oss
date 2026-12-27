@@ -159,3 +159,13 @@ def test_voice_scan_treats_missing_directory_as_empty_without_retrying(tmp_path)
     scope = _load(VOICE, "list_dir", os=os, time=clock)
     assert scope["list_dir"](str(tmp_path / "absent")) == []
     clock.sleep.assert_not_called()
+
+
+def test_staging_does_not_compete_with_publication_for_shared_directory_locks(tmp_path):
+    cleanup = Mock()
+    status = tmp_path / "detections"
+    scope = _load(CAPTURE, "clean_up_after_crash", os=os, AUDIO_SPOOL=object(), DET_DIR=status,
+                  remove_stale_parts=cleanup)
+    scope["clean_up_after_crash"]()
+    assert status.is_dir()
+    cleanup.assert_not_called()

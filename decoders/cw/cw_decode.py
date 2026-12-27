@@ -15,6 +15,7 @@ Algorithm:
      with generous tolerance for QSB and variable sending speed.
 """
 import os
+import stat
 import struct
 import time
 import wave
@@ -158,7 +159,9 @@ def decode_file(wav_path):
     return text if alnum >= MIN_CW_CHARS else None
 
 def process_file(wav, out):
-    before = wav.stat()
+    before = wav.stat(follow_symlinks=False)
+    if not stat.S_ISREG(before.st_mode):
+        return False
     if time.time() - before.st_mtime < MIN_FILE_AGE:
         return
     try:
@@ -168,7 +171,7 @@ def process_file(wav, out):
     else:
         # The API touches a CW WAV to request a fresh decode.
         if cached.st_size and cached.st_mtime_ns >= before.st_mtime_ns:
-            return
+            return True
 
     # Only a completed decode may publish a negative result. Read or write
     # errors leave the file eligible for the next scan.
@@ -189,32 +192,72 @@ def process_file(wav, out):
     finally:
         tmp.unlink(missing_ok=True)
     print(f"Completed CW decode (characters={len(text or '')})", flush=True)
+    return True
 
 
 _recheck_offset = 0
+_RECHECK_BATCH = 64
+_RECENT_SECONDS = 3600
+# Keep a bounded cache of confirmed recent results. They still participate
+# in rotating checks for manual retries, without two stats per file per poll.
+_checked = {}
+_CACHE_LIMIT = 4096
+
+
+def _recent(name, cutoff):
+    # Names from the receiver end in an epoch. Check other producers and
+    # synthetic fixtures normally when the capture time is unknown.
+    try:
+        return int(name.rsplit("_", 1)[1]) >= cutoff
+    except (IndexError, ValueError):
+        return True
+
+
+def _try_decode(name, out_dir):
+    try:
+        complete = process_file(Path(AUDIO_DIR) / (name + ".wav"), out_dir / (name + ".txt"))
+        if complete:
+            if len(_checked) >= _CACHE_LIMIT and name not in _checked:
+                _checked.pop(next(iter(_checked)))
+            _checked[name] = True
+        else:
+            _checked.pop(name, None)
+        mark_progress()
+    except Exception as exc:
+        _checked.pop(name, None)
+        print(f"Retrying {name}.wav next scan: {type(exc).__name__}", flush=True)
 
 
 def scan_once():
     global _recheck_offset
     out_dir = Path(OUT_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
-    # List names in bulk. Avoid two network stat calls per historical clip
-    # every poll. Deleted results and new WAVs have priority. A rotating
-    # check also catches WAVs touched in place without removing their text.
-    finished = {name[:-4] for name in os.listdir(out_dir) if name.endswith(".txt")}
-    names = sorted(name[:-4] for name in os.listdir(AUDIO_DIR) if name.endswith(".wav"))
-    cached = [name for name in names if name in finished]
-    if _recheck_offset >= len(cached):
-        _recheck_offset = 0
-    batch = cached[_recheck_offset:_recheck_offset + 64]
+    # A text directory may have far more entries than the surviving audio.
+    # Never enumerate it. process_file checks just the matching sidecar.
+    # Stream recent WAVs even if the next NFS directory page stalls. Bound
+    # historical stat calls and rotate through old files for delayed delivery,
+    # missing transcripts and explicit re-decodes. Keep memory use bounded.
+    cutoff = time.time() - _RECENT_SECONDS
+    older = 0
+    batch = []
+    with os.scandir(AUDIO_DIR) as entries:
+        for index, entry in enumerate(entries, 1):
+            if index % 64 == 0:
+                mark_progress()
+            if not entry.name.endswith(".wav"):
+                continue
+            name = entry.name[:-4]
+            if name not in _checked and _recent(name, cutoff):
+                _try_decode(name, out_dir)
+            else:
+                if older >= _recheck_offset and len(batch) < _RECHECK_BATCH:
+                    batch.append(name)
+                older += 1
+    for name in batch:
+        _try_decode(name, out_dir)
     _recheck_offset += len(batch)
-    for name in [n for n in names if n not in finished] + batch:
-        wav = Path(AUDIO_DIR) / (name + ".wav")
-        try:
-            process_file(wav, out_dir / (name + ".txt"))
-            mark_progress()
-        except Exception as exc:
-            print(f"Retrying {wav.name} next scan: {exc}", flush=True)
+    if _recheck_offset >= older:
+        _recheck_offset = 0
 
 
 def mark_progress():

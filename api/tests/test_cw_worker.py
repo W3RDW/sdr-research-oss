@@ -158,3 +158,91 @@ def test_minimum_age_and_empty_transcript_do_not_prevent_retry(worker):
     os.utime(path, (1, 1))
     worker.scan_once()
     assert out.read_text() == "CQ\n"
+
+
+def test_recent_wave_is_processed_before_next_page_without_listing_text(worker, monkeypatch):
+    import time
+
+    path = worker.AUDIO_DIR / f"cw_7030000_{int(time.time())}.wav"
+    write_wav(path, cq())
+    output = worker.OUT_DIR / (path.stem + ".txt")
+    scandir = os.scandir
+
+    class DelayedPage:
+        def __enter__(self):
+            return self.entries()
+
+        def entries(self):
+            with scandir(worker.AUDIO_DIR) as directory:
+                yield next(directory)
+            assert output.read_text() == "CQ\n"
+            raise OSError("simulated second page failure")
+
+        def __exit__(self, *_):
+            return False
+
+    def only_audio(directory):
+        assert Path(directory) == worker.AUDIO_DIR
+        return DelayedPage()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "listdir", lambda *_: pytest.fail("unexpected full listing"))
+        patch.setattr(os, "scandir", only_audio)
+        with pytest.raises(OSError, match="second page"):
+            worker.scan_once()
+    worker.scan_once()
+    assert output.read_text() == "CQ\n"
+
+
+def test_history_rotates_in_bounded_batches_and_rechecks_touched_wavs(worker, monkeypatch):
+    import time
+
+    paths = [worker.AUDIO_DIR / f"cw_7030000_{int(time.time())-7200-i}.wav" for i in range(5)]
+    for path in paths:
+        write_wav(path, cq())
+    monkeypatch.setattr(worker, "_RECHECK_BATCH", 2)
+    for count in (2, 4, 5):
+        worker.scan_once()
+        assert len(list(worker.OUT_DIR.glob("*.txt"))) == count
+    # A deleted result and an older sidecar must both be revisited.
+    paths[0].with_suffix(".part").touch()
+    (worker.OUT_DIR / (paths[0].stem + ".txt")).unlink()
+    stale = worker.OUT_DIR / (paths[1].stem + ".txt")
+    stale.write_text("stale")
+    os.utime(stale, (1, 1))
+    for _ in range(3):
+        worker.scan_once()
+    assert all((worker.OUT_DIR / (p.stem + ".txt")).read_text() == "CQ\n" for p in paths)
+
+
+def test_recent_results_join_rotation_but_new_files_skip_the_queue(worker, monkeypatch):
+    import time
+
+    epoch = int(time.time())
+    for i in range(5):
+        write_wav(worker.AUDIO_DIR / f"cw_7030000_{epoch-i}.wav", cq())
+    monkeypatch.setattr(worker, "_RECHECK_BATCH", 1)
+    worker.scan_once()
+    calls = []
+    original = worker.process_file
+
+    def watch(wav, out):
+        calls.append(wav.name)
+        return original(wav, out)
+
+    monkeypatch.setattr(worker, "process_file", watch)
+    latest = worker.AUDIO_DIR / f"cw_7030000_{epoch+1}.wav"
+    write_wav(latest, cq())
+    worker.scan_once()
+    assert calls[0] == latest.name
+    assert len(calls) == 2
+    assert (worker.OUT_DIR / (latest.stem + ".txt")).exists()
+
+
+def test_skip_symlink_and_non_regular_wavs(worker):
+    path = worker.AUDIO_DIR.parent / "other.wav"
+    write_wav(path, cq())
+    (worker.AUDIO_DIR / "linked.wav").symlink_to(path)
+    (worker.AUDIO_DIR / "nested.wav").mkdir()
+    worker.scan_once()
+    assert not list(worker.OUT_DIR.iterdir())
