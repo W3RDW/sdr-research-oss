@@ -28,6 +28,7 @@ def capture(tmp_path):
         SQUELCH_OPEN=-40, SQUELCH_CLOSE=-45, TAIL_SEC=0.02,
         MIN_REC_SEC=0.05, MAX_REC_SEC=120, FM_PCM_GAIN=10 ** (-6 / 20),
         FM_PREROLL_SEC=0.35, NOISE_DISCARD_RMS_DB=-9,
+        WX_CHANNELS=tuple(range(162400000, 162550001, 25000)),
         ACTIVE_AUDIO_RMS=0.001, CAPTURE_ID="test", CAPTURE_SOURCE="test-airspy",
         CAPTURE_DEVICE_SERIAL="test-serial", SAMPLE_RATE=6000000,
         AUDIO_RATE_FM=1000, DIAGNOSTIC_ROOT=str(tmp_path / "diagnostics"),
@@ -224,6 +225,29 @@ def test_loud_band_limited_fm_is_preserved(capture, tmp_path, deviation):
     assert meta["unscaled_active_rms_db"] >= -9
     assert meta["voice_band_fraction"] > 0.95
     assert meta["active_seconds"] == 1
+
+
+@pytest.mark.parametrize("frequency", [*range(162400000, 162550001, 25000), 162412500, 146610000])
+def test_only_weather_channels_keep_loud_non_speech_for_same(capture, tmp_path, frequency):
+    rec = capture.SquelchRecorder(frequency, 48000, str(tmp_path), rf_gated=True)
+    feed(rec, np.random.default_rng(3).normal(0, 0.61, 48000), 1)
+    rec.close_if_recording()
+    keep = frequency in capture.WX_CHANNELS
+    assert bool(list(tmp_path.glob("*.wav"))) is keep
+    assert bool(list(tmp_path.glob("*.capture.json"))) is keep
+    if keep:
+        meta = json.loads(next(tmp_path.glob("*.capture.json")).read_text())
+        assert meta["voice_band_fraction"] == 0
+        assert meta["unscaled_active_rms_db"] > -5
+        assert meta["active_seconds"] == 1
+
+
+@pytest.mark.parametrize("length,gate", [(480, 1), (48000, 0)])
+def test_weather_still_requires_squelch_and_minimum_duration(capture, tmp_path, length, gate):
+    rec = capture.SquelchRecorder(162475000, 48000, str(tmp_path), rf_gated=True)
+    feed(rec, np.full(length, 0.61), gate)
+    rec.close_if_recording()
+    assert not list(tmp_path.glob("*.wav*"))
 
 
 def test_broadband_noise_and_gate_tail_are_not_voice(capture, tmp_path):
