@@ -20,6 +20,10 @@ indexer_last_run = Gauge(
     'sdr_indexer_last_run_timestamp_seconds',
     'Unix timestamp of last completed indexer cycle',
 )
+cw_listing_started = Gauge(
+    'sdr_indexer_cw_listing_started_timestamp_seconds',
+    'Start of the outstanding CW directory read, or zero when idle',
+)
 indexer_ollama_calls = Counter(
     'sdr_indexer_ollama_calls_total',
     'Ollama API calls made by the indexer',
