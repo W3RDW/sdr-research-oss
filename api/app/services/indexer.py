@@ -499,9 +499,9 @@ APRS_BANDS_HZ = (
     (144_370_000, 144_410_000),
     (145_805_000, 145_845_000),
 )
-# NOAA Weather Radio: 162.400–162.550 MHz (±75 kHz margin covers all 7 channels)
-WEATHER_BANDS_HZ = (
-    (162_325_000, 162_625_000),
+# Match only the seven NOAA channel centers and the label lookup tolerance.
+WEATHER_BANDS_HZ = tuple(
+    (hz - 3000, hz + 3000) for hz in range(162_400_000, 162_550_001, 25_000)
 )
 # VHF public-safety / pager band — digital data, not voice/CW.
 # Skip CW auto-detection and DTMF detection on these frequencies.
@@ -561,13 +561,14 @@ def parse_cw_filename(filename: str) -> dict:
     return {}
 
 
-def get_audio_duration(audio_path: str) -> float:
+def get_audio_duration(audio_path: str) -> float | None:
     try:
         import wave as _wav
         with _wav.open(audio_path, "rb") as w:
             return w.getnframes() / w.getframerate()
     except Exception:
-        return 0.0
+        # Unreadable is not zero-length. Do not delete on a transient I/O failure.
+        return None
 
 
 def read_transcript(text_path: str) -> str | None:
@@ -841,8 +842,10 @@ def should_auto_delete_pager_decode_failed(mode, ai_tags, transcript) -> bool:
     return bool(transcript and transcript.upper().startswith("PAGER_DECODE_FAILED"))
 
 
-def should_auto_delete_no_speech(transcript: str | None) -> bool:
-    return settings.auto_delete_no_speech and is_no_speech_transcript(transcript)
+def should_auto_delete_no_speech(transcript: str | None, frequency_hz=None) -> bool:
+    # SAME data and routine weather audio remain useful without speech.
+    return (settings.auto_delete_no_speech and not is_weather_frequency_hz(frequency_hz)
+            and is_no_speech_transcript(transcript))
 
 
 # Morse characters made up entirely of dots: E (.), I (..), S (...),
@@ -950,7 +953,8 @@ def recording_source(wav_file, directory_name, frequency_hz):
     freq = frequency_hz or 0
     if directory_name == "pager" or 150e6 <= freq <= 162e6:
         return "rtl-pager"
-    if 420e6 <= freq <= 450e6:
+    if (420e6 <= freq <= 450e6 or 902e6 <= freq <= 928e6 or 1240e6 <= freq <= 1300e6
+            or is_weather_frequency_hz(freq)):
         return "rtl-70cm"
     if 130e6 <= freq <= 180e6:
         return "airspy-2m"
@@ -959,7 +963,8 @@ def recording_source(wav_file, directory_name, frequency_hz):
     return "airspy-2m"
 
 
-def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dict, hamdb_budget: dict | None = None):
+def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dict,
+                    hamdb_budget: dict | None = None, event_loop=None):
     global _last_index_scan_ts
     db = SessionLocal()
     try:
@@ -1040,16 +1045,12 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
                 # APRS-band captures are indexed only by the APRS pipeline.
                 if is_aprs_frequency_hz(metadata.get("frequency_hz")):
                     continue
-                # NOAA weather radio — delete WAV and skip; never index.
-                if is_weather_frequency_hz(metadata.get("frequency_hz")):
-                    safe_unlink(str(wav_file))
-                    continue
             else:
                 metadata = parse_cw_filename(filename)
             text_path = os.path.join(text_dir, filename.replace(".wav", ".txt"))
             existing = db.query(Recording).filter(Recording.filename == filename).first()
             if existing:
-                if existing.mode == "voice" and should_auto_delete_no_speech(existing.transcript):
+                if existing.mode == "voice" and should_auto_delete_no_speech(existing.transcript, existing.frequency_hz):
                     safe_unlink(existing.audio_path)
                     safe_unlink(existing.text_path)
                     safe_unlink(existing.waveform_cached)
@@ -1061,7 +1062,7 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
                 if existing.transcript in (None, "[no transcribable audio]"):
                     transcript = decoded_text(existing.mode, read_transcript(text_path))
                     if transcript:
-                        if existing.mode == "voice" and should_auto_delete_no_speech(transcript):
+                        if existing.mode == "voice" and should_auto_delete_no_speech(transcript, existing.frequency_hz):
                             safe_unlink(str(wav_file))
                             safe_unlink(text_path)
                             db.delete(existing)
@@ -1074,7 +1075,7 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
                             update_search_vector(db, existing.id, transcript)
                 maybe_set_frequency_metadata(db, existing)
                 maybe_set_ai_tags(db, existing, existing.transcript, ollama_budget, hamdb_budget)
-                if existing.transcript != CW_NO_DECODE:
+                if transcript_status(existing) == "yes":
                     check_alerts(existing, db)
                 db.commit()
                 continue
@@ -1085,9 +1086,9 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
                 except Exception:
                     timestamp = None
             duration = get_audio_duration(str(wav_file))
-            # APRS packets belong to their separate decoder; voice bursts
-            # under three seconds (shown as 0:02 or less) are squelch
-            # artifacts, including on public-safety frequencies.
+            if duration is None:
+                retry[fname] = deferred.get(fname, scan_since_ts)
+                continue
             if should_auto_delete_short_voice(mode, duration, metadata.get("frequency_hz")):
                 safe_unlink(str(wav_file))
                 safe_unlink(text_path)
@@ -1099,25 +1100,19 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
                 print(f"Auto-deleted click-burst recording ({duration:.1f}s): {filename}")
                 continue
             transcript = decoded_text(mode, read_transcript(text_path))
-            if mode == "voice" and should_auto_delete_no_speech(transcript):
+            if mode == "voice" and should_auto_delete_no_speech(transcript, metadata.get("frequency_hz")):
                 safe_unlink(str(wav_file))
                 safe_unlink(text_path)
                 print(f"Auto-deleted no-speech recording: {filename}")
                 continue
-            effective_mode = mode
             _rec_freq = metadata.get("frequency_hz")
-            if mode == "voice" and not is_public_safety_frequency_hz(_rec_freq):
-                try:
-                    if detect_cw_from_audio(str(wav_file)):
-                        effective_mode = "cw"
-                        transcript = None
-                        safe_unlink(text_path)
-                        print(f"[CW-DETECT] Reclassified {filename} as CW")
-                except Exception as _cw_err:
-                    print(f"[CW-DETECT] Error on {filename}: {_cw_err}")
+            weather = is_weather_frequency_hz(_rec_freq)
+            # An FM envelope alone cannot establish CW. Only the CW
+            # recorder feeds the Morse decoder. Keep the voice worker's
+            # transcript and original mode even when there are keyed tones.
             recording = Recording(
                 filename=filename,
-                mode=effective_mode,
+                mode=mode,
                 frequency_hz=metadata.get("frequency_hz"),
                 timestamp=timestamp,
                 duration_seconds=duration,
@@ -1130,7 +1125,7 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
                 wav_file, audio_path.name, metadata.get("frequency_hz"))
             maybe_set_frequency_metadata(db, recording)
             # DTMF detection for voice recordings (skip public-safety/pager digital data)
-            if effective_mode == "voice" and recording.audio_path and not is_public_safety_frequency_hz(_rec_freq):
+            if mode == "voice" and recording.audio_path and not weather and not is_public_safety_frequency_hz(_rec_freq):
                 try:
                     dtmf = detect_dtmf_tones(recording.audio_path)
                     if dtmf:
@@ -1138,20 +1133,18 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
                         print(f"[DTMF] '{recording.dtmf_tones}' in {filename}")
                 except Exception as _dtmf_err:
                     print(f"[DTMF] error on {filename}: {_dtmf_err}")
-            # Weather radio auto-tagging
-            if recording.frequency_label and "NOAA WX" in recording.frequency_label:
-                wx_tags = ["weather_radio"]
-                if recording.transcript:
-                    t_upper = recording.transcript.upper()
-                    if any(k in t_upper for k in [
-                        "TORNADO", "FLOOD", "SEVERE", "EMERGENCY",
-                        "WARNING", "WATCH", "ADVISORY", "SAME",
-                    ]):
-                        wx_tags.append("weather_alert")
-                existing_ai = parse_ai_tags(recording.ai_tags)
-                recording.ai_tags = dump_ai_tags(list(dict.fromkeys(wx_tags + existing_ai)))
+            # A forecast can mention warnings without issuing one. Only
+            # the independent SAME decoder emits a radio event.
+            if weather:
+                recording.ai_tags = dump_ai_tags(["weather_radio"])
+            elif (mode == "voice" and is_no_speech_transcript(transcript)
+                  and not is_public_safety_frequency_hz(_rec_freq)
+                  and detect_cw_from_audio(str(wav_file))):
+                recording.ai_tags = dump_ai_tags(["cw_candidate"])
+            db.add(recording)
+            db.flush()
             maybe_set_ai_tags(db, recording, transcript, ollama_budget, hamdb_budget)
-            if transcript != CW_NO_DECODE:
+            if transcript_status(recording) == "yes":
                 check_alerts(recording, db)
             # Frequency bookmark activity webhook
             try:
@@ -1178,14 +1171,14 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
                         })
             except Exception as _bm_err:
                 print(f"[Bookmark] activity check error: {_bm_err}")
-            db.add(recording)
             db.commit()
             if transcript_status(recording) == "yes":
                 update_search_vector(db, recording.id, transcript)
-            indexer_files_indexed.labels(mode=effective_mode).inc()
+            indexer_files_indexed.labels(mode=mode).inc()
             print(f"Indexed: {filename}")
+            if event_loop is None:
+                continue
             try:
-                import asyncio as _asyncio
                 from ..routers.events import broadcast_recording as _broadcast
                 _cs_tags = extract_callsign_tags(recording.transcript)
                 _ai_tags = parse_ai_tags(recording.ai_tags)
@@ -1195,25 +1188,26 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
                     mode=recording.mode,
                     repeater_id=recording.repeater_id,
                 )
-                _asyncio.get_event_loop().call_soon_threadsafe(
-                    lambda grp=_frequency_group: _asyncio.ensure_future(_broadcast({
-                        "id": recording.id,
-                        "mode": recording.mode,
-                        "frequency_hz": recording.frequency_hz,
-                        "frequency_label": recording.frequency_label,
-                        "frequency_group": grp,
-                        "frequency_group_label": frequency_group_label(grp),
-                        "timestamp": recording.timestamp.isoformat() if recording.timestamp else None,
-                        "duration_seconds": recording.duration_seconds,
-                        "has_transcript": transcript_status(recording) == "yes",
-                        "transcript_status": transcript_status(recording),
-                        "signal_db": recording.signal_db,
-                        "callsign_tags": _cs_tags,
-                        "ai_tags": _ai_tags,
-                    }))
-                )
-            except Exception:
-                pass
+                # This runs in asyncio.to_thread. Snapshot ORM values here,
+                # then dispatch to the server loop that owns the SSE queues.
+                event = {
+                    "id": recording.id,
+                    "mode": recording.mode,
+                    "frequency_hz": recording.frequency_hz,
+                    "frequency_label": recording.frequency_label,
+                    "frequency_group": _frequency_group,
+                    "frequency_group_label": frequency_group_label(_frequency_group),
+                    "timestamp": recording.timestamp.isoformat() if recording.timestamp else None,
+                    "duration_seconds": recording.duration_seconds,
+                    "has_transcript": transcript_status(recording) == "yes",
+                    "transcript_status": transcript_status(recording),
+                    "signal_db": recording.signal_db,
+                    "callsign_tags": _cs_tags,
+                    "ai_tags": _ai_tags,
+                }
+                event_loop.call_soon_threadsafe(asyncio.create_task, _broadcast(event))
+            except Exception as exc:
+                print(f"[{mode}] Could not publish activity: {type(exc).__name__}")
         _deferred_scans[scan_key] = retry
         _last_index_scan_ts[scan_key] = now_ts
     except Exception as e:
@@ -1305,6 +1299,22 @@ def index_aprs_directory(text_dir: str):
         db.close()
 
 
+_SAME_HEADER = re.compile(
+    r"EAS: ZCZC-(?:WXR|CIV|EAS|PEP)-([A-Z]{3})-(?:[0-9]{6}-){0,30}[0-9]{6}"
+    r"\+[0-9]{2}[0-5][0-9]-([0-9]{3})(?:[01][0-9]|2[0-3])[0-5][0-9]-[A-Za-z0-9 /]{8}-"
+)
+
+
+def same_headers(text):
+    """Keep complete SAME messages only, with an explicit test designation."""
+    headers = {}
+    for line in text.splitlines():
+        match = _SAME_HEADER.fullmatch(line.strip())
+        if match and 1 <= int(match[2]) <= 366:
+            headers[match[0]] = match[1]
+    return headers
+
+
 def _index_text_only_directory(mode: str, text_dir: str, last_ts_ref: list, failed_marker: str):
     """
     Generic indexer for text-only decoder outputs: pager, eas, acars.
@@ -1333,6 +1343,13 @@ def _index_text_only_directory(mode: str, text_dir: str, last_ts_ref: list, fail
                 continue
             processed += 1
             wav_name = txt_file.name.replace(".txt", ".wav")
+            metadata = parse_voice_filename(wav_name)
+            if mode == "eas":
+                if not is_weather_frequency_hz(metadata.get("frequency_hz")):
+                    continue
+                # SAME and voice are independent, with different retention.
+                # Never share a filename or a deletable audio_path.
+                wav_name = "eas_" + txt_file.name
             existing = db.query(Recording).filter(Recording.filename == wav_name).first()
             if existing:
                 if should_auto_delete_pager_decode_failed(existing.mode, existing.ai_tags, existing.transcript):
@@ -1343,7 +1360,6 @@ def _index_text_only_directory(mode: str, text_dir: str, last_ts_ref: list, fail
                     print(f"Auto-deleted pager decode_failed record: {wav_name}")
                     continue
                 continue
-            metadata = parse_voice_filename(wav_name)
             timestamp = metadata.get("timestamp")
             if timestamp is None:
                 try:
@@ -1356,6 +1372,11 @@ def _index_text_only_directory(mode: str, text_dir: str, last_ts_ref: list, fail
             transcript = transcript.strip()
             if not transcript:
                 continue
+            if mode == "eas":
+                headers = same_headers(transcript)
+                if not headers:
+                    continue
+                transcript = "\n".join(headers)
             decode_failed = transcript.upper().startswith(failed_marker.upper())
             recording = Recording(
                 filename=wav_name,
@@ -1368,7 +1389,11 @@ def _index_text_only_directory(mode: str, text_dir: str, last_ts_ref: list, fail
                 transcript=transcript,
             )
             maybe_set_frequency_metadata(db, recording)
-            if decode_failed:
+            if mode == "eas":
+                test_only = all(event in {"RWT", "RMT", "NPT", "DMO"} for event in headers.values())
+                tags = ["eas", "same_test" if test_only else "same_event", *dict.fromkeys(headers.values())]
+                recording.ai_tags = dump_ai_tags(tags)
+            elif decode_failed:
                 recording.ai_tags = dump_ai_tags([mode, "decode_failed"])
                 if should_auto_delete_pager_decode_failed(recording.mode, recording.ai_tags, recording.transcript):
                     print(f"Auto-deleted pager decode_failed record: {wav_name}")
@@ -1377,9 +1402,10 @@ def _index_text_only_directory(mode: str, text_dir: str, last_ts_ref: list, fail
                 callsign_tags = extract_callsign_tags(transcript)
                 mode_tag = [mode]
                 recording.ai_tags = dump_ai_tags(mode_tag + callsign_tags)
-            check_alerts(recording, db)
             db.add(recording)
-            db.flush()  # assign ID without committing
+            db.flush()  # provide a valid ID for alert history
+            if mode != "eas" or not test_only:
+                check_alerts(recording, db)
             if transcript_status(recording) == "yes":
                 update_search_vector(db, recording.id, transcript)
             _pending_inserts += 1
@@ -2045,7 +2071,8 @@ def _sweep_pending_transcripts(ollama_budget, hamdb_budget):
                         db.delete(rec)
                         db.commit()
                         updated += 1
-                    elif _whisper_confirmed_empty(text_path, now):
+                    elif (settings.auto_delete_no_speech and not is_weather_frequency_hz(rec.frequency_hz)
+                          and _whisper_confirmed_empty(text_path, now)):
                         # Whisper processed the file and emitted zero
                         # segments after the grace period.
                         safe_unlink(rec.audio_path)
@@ -2072,7 +2099,7 @@ def _sweep_pending_transcripts(ollama_budget, hamdb_budget):
                         db.commit()
                         updated += 1
                 continue
-            if rec.mode == "voice" and should_auto_delete_no_speech(transcript):
+            if rec.mode == "voice" and should_auto_delete_no_speech(transcript, rec.frequency_hz):
                 safe_unlink(rec.audio_path)
                 safe_unlink(text_path)
                 db.delete(rec)
@@ -2170,6 +2197,7 @@ def should_auto_delete_short_voice(mode, duration, frequency_hz):
 def should_auto_delete_click_burst(mode, duration, frequency_hz, audio_path):
     return (mode == "voice" and duration is not None and duration < 15.0
             and not is_aprs_frequency_hz(frequency_hz or 0)
+            and not is_weather_frequency_hz(frequency_hz)
             and is_click_burst_audio(audio_path))
 
 
@@ -2315,6 +2343,7 @@ async def run_indexer():
             # Unfinished files are picked up next cycle (newest first).
             await asyncio.to_thread(
                 index_directory,
+                event_loop=asyncio.get_running_loop(),
                 mode="voice",
                 audio_dir=os.path.join(settings.audio_base_path, "voice"),
                 text_dir=os.path.join(settings.text_base_path, "voice"),
@@ -2325,6 +2354,7 @@ async def run_indexer():
 
             await asyncio.to_thread(
                 index_directory,
+                event_loop=asyncio.get_running_loop(),
                 mode="cw",
                 audio_dir=os.path.join(settings.audio_base_path, "cw"),
                 text_dir=os.path.join(settings.text_base_path, "cw"),
@@ -2337,6 +2367,7 @@ async def run_indexer():
             if os.path.isdir(_pager_audio_dir):
                 await asyncio.to_thread(
                     index_directory,
+                    event_loop=asyncio.get_running_loop(),
                     mode="voice",
                     audio_dir=_pager_audio_dir,
                     text_dir=os.path.join(settings.text_base_path, "voice"),

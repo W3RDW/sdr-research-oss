@@ -238,6 +238,7 @@ def browse_files(
             {
                 "id": r.id,
                 "filename": r.filename,
+                "has_audio": bool(r.audio_path),
                 "mode": r.mode,
                 "frequency_hz": r.frequency_hz,
                 "frequency_label": r.frequency_label,
@@ -357,6 +358,15 @@ def get_file(file_id: int, db: Session = Depends(get_db)):
                 "grid": info.grid,
             })
 
+    # Resolve the matching clip at read time. Either decoder can finish
+    # first, and voice audio can expire before its SAME record.
+    source_audio_id = None
+    if recording.mode == "eas" and re.fullmatch(r"eas_\d+_\d+\.txt", recording.filename):
+        source_audio_id = db.query(Recording.id).filter(
+            Recording.filename == recording.filename[4:-4] + ".wav",
+            Recording.mode == "voice", Recording.audio_path.isnot(None),
+        ).scalar()
+
     return {
         "id": recording.id,
         "filename": recording.filename,
@@ -373,6 +383,8 @@ def get_file(file_id: int, db: Session = Depends(get_db)):
         "tags": _all_tags(callsign_tags, ai_tags),
         "signal_db": recording.signal_db,
         "source_sdr": getattr(recording, "source_sdr", None),
+        "has_audio": bool(recording.audio_path),
+        "source_audio_id": source_audio_id,
         "has_waveform": recording.waveform_cached is not None,
         "has_spectrogram": recording.spectrogram_cached is not None,
         "repeater": repeater_info,

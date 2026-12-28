@@ -1,5 +1,5 @@
-import { lazy, memo, Suspense, useState, useEffect, useRef } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { lazy, memo, Suspense, useState, useEffect } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import {
@@ -17,7 +17,6 @@ import {
   ActivitySeries,
   StatsResponse,
   FrequencyCount,
-  RecordingEvent,
   buildEventStreamUrl,
 } from "../api/client";
 import { formatDateTime } from "../utils/time";
@@ -222,55 +221,19 @@ function HfStatusCard({
 
 // ── Live Activity Feed ───────────────────────────────────────────────
 
-function useLiveRecordings(initialRecordings: Recording[] | undefined) {
-  const [liveItems, setLiveItems] = useState<Recording[]>([]);
+function useVoiceUpdates() {
   const [connected, setConnected] = useState(false);
-  const seenIds = useRef(new Set<number>());
-
+  const queryClient = useQueryClient();
   useEffect(() => {
-    if (initialRecordings) {
-      initialRecordings.forEach((r) => seenIds.current.add(r.id));
-    }
-  }, [initialRecordings]);
-
-  useEffect(() => {
-    const url = buildEventStreamUrl({ mode: "voice" });
-    const es = new EventSource(url);
+    const es = new EventSource(buildEventStreamUrl({ mode: "voice" }));
     es.onopen = () => setConnected(true);
     es.onerror = () => setConnected(false);
-    es.onmessage = (e) => {
-      try {
-        const evt: RecordingEvent = JSON.parse(e.data);
-        if (!evt.has_transcript) return;
-        if (seenIds.current.has(evt.id)) return;
-        seenIds.current.add(evt.id);
-        // Convert event to a minimal Recording for display
-        const rec: Recording = {
-          id: evt.id,
-          mode: evt.mode,
-          frequency_hz: evt.frequency_hz,
-          frequency_label: evt.frequency_label,
-          timestamp: evt.timestamp,
-          duration_seconds: evt.duration_seconds,
-          signal_db: evt.signal_db,
-          callsign_tags: evt.callsign_tags,
-          ai_tags: evt.ai_tags,
-          has_transcript: evt.has_transcript,
-        } as Recording;
-        setLiveItems((prev) => [rec, ...prev].slice(0, 20));
-      } catch { /* ignore parse errors */ }
+    es.onmessage = () => {
+      void queryClient.invalidateQueries({ queryKey: ["recent-recordings"] });
     };
     return () => es.close();
-  }, []);
-
-  // Merge: live items first, then initial (deduped)
-  const merged = [...liveItems];
-  if (initialRecordings) {
-    for (const r of initialRecordings) {
-      if (!liveItems.some((l) => l.id === r.id)) merged.push(r);
-    }
-  }
-  return { recordings: merged.slice(0, 15), connected };
+  }, [queryClient]);
+  return connected;
 }
 
 function LiveActivityFeed({ recordings, isLoading, connected }: { recordings: Recording[]; isLoading: boolean; connected: boolean }) {
@@ -314,11 +277,9 @@ function LiveActivityFeed({ recordings, isLoading, connected }: { recordings: Re
               <SignalBadge db={rec.signal_db ?? null} />
             </div>
             <div className="text-[11px] text-gray-500 truncate">
-              {rec.callsign_tags && rec.callsign_tags.length > 0
-                ? rec.callsign_tags.join(", ")
-                : rec.transcript
-                  ? rec.transcript.slice(0, 60) + (rec.transcript.length > 60 ? "..." : "")
-                  : ""}
+              {rec.has_transcript ? "Transcript ready" :
+                rec.transcript_status === "pending" ? "Transcription pending" : "Audio only"}
+              {!!rec.callsign_tags?.length && ` · ${rec.callsign_tags.join(", ")}`}
             </div>
           </div>
           <div className="shrink-0 text-right">
@@ -848,14 +809,14 @@ function DashboardPage() {
     staleTime: 60_000,
   });
 
-  // Recent recordings (last 15, initial load only — SSE handles live updates)
+  // New audio arrives by SSE. Refresh to pick up late transcription results.
   const { data: recentData, isLoading: recentLoading } = useQuery({
     queryKey: ["recent-recordings"],
-    queryFn: () => browseFiles({ limit: 15, page: 1, mode: "voice", has_transcript: true }),
-    staleTime: 60_000,
+    queryFn: ({ signal }) => browseFiles({ limit: 15, page: 1, mode: "voice" }, signal),
+    refetchInterval: 30_000,
   });
 
-  const { recordings: liveRecordings, connected: sseConnected } = useLiveRecordings(recentData?.items);
+  const sseConnected = useVoiceUpdates();
 
   // APRS stations (1 hour)
   const { data: aprsData } = useQuery({
@@ -927,7 +888,7 @@ function DashboardPage() {
               <h2 className="text-sm font-semibold text-gray-200">
                 Live Voice Activity
               </h2>
-              <p className="text-[10px] text-gray-500">Voice with transcription · CW, emergency &amp; digital in <Link to="/browse" className="text-green-500 hover:text-green-400">Browse</Link></p>
+              <p className="text-[10px] text-gray-500">Audio and transcripts · <Link to="/weather" className="text-green-500 hover:text-green-400">Weather &amp; warnings</Link> · <Link to="/browse" className="text-green-500 hover:text-green-400">Browse</Link></p>
             </div>
             <div className="flex items-center gap-2">
               <div className={`w-1.5 h-1.5 rounded-full ${sseConnected ? "bg-green-500 animate-pulse" : "bg-yellow-500"}`} />
@@ -936,7 +897,7 @@ function DashboardPage() {
           </div>
           <div className="px-2 pb-3 max-h-[480px] overflow-y-auto">
             <LiveActivityFeed
-              recordings={liveRecordings}
+              recordings={recentData?.items ?? []}
               isLoading={recentLoading}
               connected={sseConnected}
             />

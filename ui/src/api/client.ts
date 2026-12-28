@@ -42,6 +42,8 @@ export interface Recording extends FrequencyGroupInfo {
   frequency_label?: string | null;
   timestamp: string | null;
   duration_seconds: number | null;
+  has_audio?: boolean;
+  source_audio_id?: number | null;
   has_transcript?: boolean;
   transcript_status?: "yes" | "pending" | "no";
   transcript?: string;

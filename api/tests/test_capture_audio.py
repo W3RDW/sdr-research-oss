@@ -158,9 +158,9 @@ def test_only_steady_unkeyed_cw_is_rejected(capture, tmp_path, keyed, keep):
 
 @pytest.mark.parametrize("freq,tone,keep", [
     (145800000, True, True), (144500000, True, True), (145800000, False, False),
-    (145825000, True, False), (146610000, True, False),
+    (145825000, True, True), (146610000, True, True),
 ])
-def test_sstv_gate_preserves_tones_only_on_target_channels(capture, tmp_path, freq, tone, keep):
+def test_sstv_classification_only_on_target_channels(capture, tmp_path, freq, tone, keep):
     rec = capture.SquelchRecorder(freq, 48000, str(tmp_path), rf_gated=True)
     audio = (np.sin(2 * np.pi * 1900 * np.arange(48000) / 48000) * 0.7
              if tone else np.random.default_rng(3).normal(0, 0.5, 48000))
@@ -169,7 +169,9 @@ def test_sstv_gate_preserves_tones_only_on_target_channels(capture, tmp_path, fr
     rec.close_if_recording()
     assert bool(list(tmp_path.glob("*.wav"))) == keep
     if keep:
-        assert rec.max_samples == 300 * 48000
+        is_sstv = freq in (145800000, 144500000)
+        assert rec.max_samples == (300 if is_sstv else 120) * 48000
+        assert json.loads(next(tmp_path.glob("*.capture.json")).read_text())["sstv_candidate"] is is_sstv
 
 
 def test_spool_retries_copy_survives_restart_and_bounds_storage(capture, tmp_path, monkeypatch):
@@ -208,3 +210,29 @@ def test_spool_saturation_does_not_block_or_publish_partial_files(capture, tmp_p
     feed(rec, [0.1] * 100, 1)
     assert rec.state == rec.IDLE and rec.wf is None
     assert not list(tmp_path.rglob("*.wav*"))
+
+
+@pytest.mark.parametrize("deviation", [3000, 4000])
+def test_loud_band_limited_fm_is_preserved(capture, tmp_path, deviation):
+    rec = capture.SquelchRecorder(146610000, 48000, str(tmp_path), rf_gated=True)
+    t = np.arange(48000) / 48000
+    audio = (deviation / 5000) * np.sin(2 * np.pi * 850 * t)
+    for block in np.array_split(audio, 31):
+        feed(rec, block, 1)
+    rec.close_if_recording()
+    meta = json.loads(next(tmp_path.glob("*.capture.json")).read_text())
+    assert meta["unscaled_active_rms_db"] >= -9
+    assert meta["voice_band_fraction"] > 0.95
+    assert meta["active_seconds"] == 1
+
+
+def test_broadband_noise_and_gate_tail_are_not_voice(capture, tmp_path):
+    for duration in [0.01, 1.0]:
+        rec = capture.SquelchRecorder(146610000, 48000, str(tmp_path), rf_gated=True,
+                                      min_seconds=0.5, tail_seconds=1.5)
+        noise = np.random.default_rng(4).normal(0, 0.5, int(duration * 48000))
+        feed(rec, noise if duration == 1 else noise * 0.1, 1)
+        for _ in range(16):
+            feed(rec, np.zeros(4800), 0)
+        assert rec.state == rec.IDLE
+        assert not list(tmp_path.glob("*.wav*"))
