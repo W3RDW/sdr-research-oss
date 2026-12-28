@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import queue
 import re
 import time as _time
 from datetime import datetime, timedelta, timezone
@@ -964,7 +965,7 @@ def recording_source(wav_file, directory_name, frequency_hz):
 
 
 def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dict,
-                    hamdb_budget: dict | None = None, event_loop=None, *, listing=None):
+                    hamdb_budget: dict | None = None, event_loop=None, *, listing=None, partial=False):
     global _last_index_scan_ts
     # A slow NFS read must not hold a database connection. The next scan
     # must overlap the start of this read, including files published during it.
@@ -1032,7 +1033,8 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
             # decode and creating a Recording row would just leave the
             # transcript pending forever. Drop the file and skip.
             if file_size == 0:
-                safe_unlink(str(wav_file))
+                if not partial:
+                    safe_unlink(str(wav_file))
                 continue
             processed += 1
             # Heartbeat every 60s so liveness probe stays happy during big batches
@@ -1053,6 +1055,10 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
             text_path = os.path.join(text_dir, filename.replace(".wav", ".txt"))
             existing = db.query(Recording).filter(Recording.filename == filename).first()
             if existing:
+                if partial:
+                    # Only discover new clips here. The regular sweeps own
+                    # late transcripts and enrichment of existing rows.
+                    continue
                 if existing.mode == "voice" and should_auto_delete_no_speech(existing.transcript, existing.frequency_hz):
                     safe_unlink(existing.audio_path)
                     safe_unlink(existing.text_path)
@@ -1211,8 +1217,11 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
                 event_loop.call_soon_threadsafe(asyncio.create_task, _broadcast(event))
             except Exception as exc:
                 print(f"[{mode}] Could not publish activity: {type(exc).__name__}")
-        _deferred_scans[scan_key] = retry
-        _last_index_scan_ts[scan_key] = now_ts
+        # A partial batch is also present in the complete scan. Only that
+        # scan may consume retries or advance the per-directory watermark.
+        if not partial:
+            _deferred_scans[scan_key] = retry
+            _last_index_scan_ts[scan_key] = now_ts
     except Exception as e:
         print(f"Indexer error: {e}")
         db.rollback()
@@ -2251,22 +2260,40 @@ def _cleanup_short_recordings():
         db.close()
 
 class _CWListing:
-    """One outstanding directory read across cycles. All DB work stays serial."""
+    """One directory reader and at most one CW indexing batch at a time."""
 
     def __init__(self, directory):
         self.directory = directory
         self.task = None
+        self.batch = None
+        self.recent = None
 
     def _read(self):
         started = _time.time()
         cw_listing_started.set(started)
         try:
-            return started, os.listdir(self.directory)
+            names = []
+            with os.scandir(self.directory) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if not name.endswith(".wav"):
+                        continue
+                    names.append(name)
+                    # A later NFS page can block for minutes. Pass recent
+                    # names along as they arrive, without stat calls here.
+                    match = re.fullmatch(r"cw_[0-9]+_([0-9]{10})\.wav", name)
+                    if match and int(match[1]) >= started - 3600:
+                        try:
+                            self.recent.put_nowait((started, name))
+                        except queue.Full:
+                            pass  # The complete listing still includes it.
+            return started, names
         finally:
             cw_listing_started.set(0)
 
     async def poll(self, timeout=0.5):
         if self.task is None:
+            self.recent = queue.Queue(maxsize=256)
             self.task = asyncio.create_task(asyncio.to_thread(self._read))
         # Cancelling a future cannot stop a kernel read. Keep it until it
         # finishes instead of consuming another executor thread next cycle.
@@ -2281,6 +2308,39 @@ class _CWListing:
         except OSError as exc:
             print(f"[cw] Directory read failed ({type(exc).__name__}), will retry", flush=True)
             return None
+
+    async def index_ready(self, text_dir, ollama_budget, hamdb_budget):
+        if self.batch is not None:
+            if not self.batch.done():
+                return  # A file read must not block voice or start a second batch.
+            batch, self.batch = self.batch, None
+            batch.result()
+        listing = await self.poll()
+        partial = listing is None
+        if partial:
+            try:
+                started, first = self.recent.get_nowait()
+            except queue.Empty:
+                return
+            names = [first]
+            while len(names) < 32:
+                try:
+                    names.append(self.recent.get_nowait()[1])
+                except queue.Empty:
+                    break
+            listing = started, names
+            # Leave enrichment to the complete pass. Don't spend the voice
+            # cycle's model budget in a background task.
+            ollama_budget, hamdb_budget = {"remaining": 0}, {"remaining": 0}
+        work = asyncio.to_thread(
+            index_directory, mode="cw", audio_dir=self.directory, text_dir=text_dir,
+            event_loop=asyncio.get_running_loop(), listing=listing, partial=partial,
+            ollama_budget=ollama_budget, hamdb_budget=hamdb_budget,
+        )
+        if partial:
+            self.batch = asyncio.create_task(work)
+        else:
+            await work
 
 
 async def run_indexer():
@@ -2396,19 +2456,8 @@ async def run_indexer():
 
             await asyncio.to_thread(
                 _sweep_pending_transcripts, ollama_budget, hamdb_budget, recent_voice=True)
-            listing = await cw_listing.poll()
-            if listing is not None:
-                await asyncio.to_thread(
-                    index_directory,
-                    event_loop=asyncio.get_running_loop(),
-                    mode="cw",
-                    audio_dir=cw_listing.directory,
-                    text_dir=os.path.join(settings.text_base_path, "cw"),
-                    ollama_budget=ollama_budget,
-                    hamdb_budget=hamdb_budget,
-                    listing=listing,
-                )
-                del listing
+            await cw_listing.index_ready(
+                os.path.join(settings.text_base_path, "cw"), ollama_budget, hamdb_budget)
             _hb()
 
             _pager_audio_dir = os.path.join(settings.audio_base_path, "pager")

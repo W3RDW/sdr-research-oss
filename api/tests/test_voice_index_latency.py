@@ -3,6 +3,8 @@
 import asyncio
 import os
 import threading
+import time
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import ANY, Mock
@@ -49,10 +51,10 @@ def test_stalled_cw_listing_does_not_block_recent_voice_or_spawn_more_reads(tmp_
     def slow_listing(_):
         started.set()
         assert release.wait(5)
-        return ["cw_7030000_1700000000.wav"]
+        return nullcontext([SimpleNamespace(name="cw_7030000_1700000000.wav")])
 
     listing = Mock(side_effect=slow_listing)
-    monkeypatch.setattr(indexer, "os", SimpleNamespace(listdir=listing, path=os.path, sep=os.sep))
+    monkeypatch.setattr(indexer, "os", SimpleNamespace(scandir=listing, path=os.path, sep=os.sep))
 
     async def exercise():
         cw = indexer._CWListing("cw")
@@ -80,8 +82,8 @@ def test_stalled_cw_listing_does_not_block_recent_voice_or_spawn_more_reads(tmp_
 
 
 def test_cw_listing_retries_io_error_without_advancing_scan(monkeypatch):
-    listing = Mock(side_effect=[OSError("temporary"), []])
-    monkeypatch.setattr(indexer, "os", SimpleNamespace(listdir=listing))
+    listing = Mock(side_effect=[OSError("temporary"), nullcontext([])])
+    monkeypatch.setattr(indexer, "os", SimpleNamespace(scandir=listing))
     monkeypatch.setattr(indexer, "_last_index_scan_ts", {"cw:cw": 100})
 
     async def exercise():
@@ -117,4 +119,100 @@ def test_delayed_listing_uses_start_time_so_late_cw_is_not_skipped(tmp_path, mon
         mode="cw", transcript="CQ TEST")
     indexer.index_directory(*args)
     db.query.assert_called_once_with(indexer.Recording)
+    db.rollback.assert_not_called()
+
+
+def test_cw_ready_entries_do_not_wait_for_end_of_directory_or_block_voice(monkeypatch):
+    now = int(time.time())
+    names = [f"cw_7030000_{now - i}.wav" for i in range(300)]
+    old = f"cw_7030000_{now - 7200}.wav"
+    release_read = threading.Event()
+    release_batch = threading.Event()
+    batch_started = threading.Event()
+    reader_blocked = threading.Event()
+
+    def entries():
+        for name in [old, names[0] + ".part", "other.capture.json", *names]:
+            yield SimpleNamespace(name=name)
+        reader_blocked.set()
+        assert release_read.wait(5)
+        yield SimpleNamespace(name="cw_7030000.wav")
+
+    def index(**kw):
+        if kw["partial"]:
+            batch_started.set()
+            assert release_batch.wait(5)
+
+    work = Mock(side_effect=index)
+    listing = Mock(return_value=nullcontext(entries()))
+    monkeypatch.setattr(indexer, "os", SimpleNamespace(scandir=listing))
+    monkeypatch.setattr(indexer, "index_directory", work)
+
+    async def exercise():
+        cw = indexer._CWListing("cw")
+        args = "text", {"remaining": 3}, {"remaining": 2}
+        try:
+            await cw.index_ready(*args)
+            assert reader_blocked.is_set()
+            assert await asyncio.to_thread(batch_started.wait, 2)
+            assert work.call_args.kwargs["listing"][1] == names[:32]
+            assert work.call_args.kwargs["ollama_budget"]["remaining"] == 0
+            assert cw.recent.qsize() == 256 - 32
+            # Two independent stalls cannot tie up the next voice cycle.
+            await asyncio.wait_for(cw.index_ready(*args), timeout=0.2)
+            assert work.call_count == 1
+            release_read.set()
+            await asyncio.wait_for(cw.task, timeout=2)
+            await asyncio.wait_for(cw.index_ready(*args), timeout=0.2)
+            assert work.call_count == 1
+            release_batch.set()
+            await asyncio.wait_for(cw.batch, timeout=2)
+            await cw.index_ready(*args)
+            assert cw.batch is None and cw.task is None
+            assert work.call_count == 2
+            assert not work.call_args.kwargs["partial"]
+            assert work.call_args.kwargs["listing"][1] == [old, *names, "cw_7030000.wav"]
+            assert work.call_args.kwargs["ollama_budget"] is args[1]
+            listing.assert_called_once_with("cw")
+        finally:
+            release_read.set()
+            release_batch.set()
+
+    asyncio.run(exercise())
+
+
+def test_partial_cw_index_preserves_watermark_retries_and_late_transcripts(tmp_path, monkeypatch):
+    audio, texts = tmp_path / "cw", tmp_path / "text"
+    audio.mkdir()
+    texts.mkdir()
+    now = int(time.time())
+    wav = audio / f"cw_7030000_{now - 20}.wav"
+    wav.write_bytes(b"synthetic")
+    db = Mock()
+    result = db.query.return_value.filter.return_value
+    result.first.return_value = None
+    monkeypatch.setattr(indexer, "SessionLocal", lambda: db)
+    monkeypatch.setattr(indexer, "_last_index_scan_ts", {"cw:cw": now - 100})
+    older = f"cw_7031000_{now - 5000}.wav"
+    monkeypatch.setattr(indexer, "_deferred_scans", {"cw:cw": {older: now - 6000}})
+    monkeypatch.setattr(indexer, "compute_signal_db", lambda _: -40)
+    monkeypatch.setattr(indexer, "get_audio_duration", lambda _: 1.2)
+    monkeypatch.setattr(indexer.settings, "alert_webhook_url", "")
+    for fn in ("ensure_recordings_schema", "maybe_set_frequency_metadata", "update_search_vector",
+               "check_alerts", "maybe_set_ai_tags"):
+        monkeypatch.setattr(indexer, fn, Mock())
+    args = ("cw", str(audio), str(texts), {"remaining": 0})
+    indexer.index_directory(*args, listing=(now, [wav.name]), partial=True)
+    rec = db.add.call_args.args[0]
+    assert rec.transcript is None
+    assert indexer._deferred_scans == {"cw:cw": {older: now - 6000}}
+    assert indexer._last_index_scan_ts == {"cw:cw": now - 100}
+    (texts / wav.with_suffix(".txt").name).write_text("CQ TEST")
+    result.first.return_value = rec
+    indexer.index_directory(*args, listing=(now, [wav.name, older]))
+    assert rec.transcript == "CQ TEST"
+    assert indexer._last_index_scan_ts == {"cw:cw": now}
+    assert not indexer._deferred_scans["cw:cw"]
+    db.add.assert_called_once()
+    indexer.update_search_vector.assert_called_once()
     db.rollback.assert_not_called()

@@ -39,7 +39,9 @@ Each audio destination has a separate publisher. A blocked CW write leaves the v
 
 The CW worker reads the audio directory incrementally and checks matching text files individually. Unseen clips from the past hour take priority as their directory entries arrive. Each pass also checks up to 64 older or previously completed clips for late delivery or manual retries. Progress during a scan means directory entries are arriving. Check published clips, completed decodes and indexed results separately.
 
-The API keeps at most one CW directory read in progress. When it takes longer than half a second, the indexer picks up the result on a later pass. The next scan overlaps the start of the read to catch clips published during the delay. The metric `sdr_indexer_cw_listing_started_timestamp_seconds` shows the start time of an outstanding read and returns to zero when it finishes.
+The API keeps at most one CW directory read in progress. When it takes longer than half a second, the indexer picks up the result on a later pass. As directory entries arrive, the reader queues up to 256 WAV names from the last hour. Each cycle can start one background batch of up to 32 names while the read continues. A blocked batch prevents another CW batch from starting. Voice indexing continues independently during that wait.
+
+Only the complete listing advances the scan timestamp and consumes retries. It includes names that did not fit in the queue. The next scan overlaps the start of the read to catch clips published during the delay. The metric `sdr_indexer_cw_listing_started_timestamp_seconds` shows the start time of an outstanding read and returns to zero when it finishes.
 
 Each cycle also checks the text files of up to 64 recent pending voice recordings from the last two hours. This catches retries when the share still reports an old WAV modification time. The regular sweep continues to handle older recordings.
 
