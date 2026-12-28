@@ -37,6 +37,10 @@ Staged receivers clean up incomplete local files on startup. They skip shared ar
 
 The CW worker reads the audio directory incrementally and checks matching text files individually. Unseen clips from the past hour take priority as their directory entries arrive. Each pass also checks up to 64 older or previously completed clips for late delivery or manual retries. Progress during a scan means directory entries are arriving. Check published clips, completed decodes and indexed results separately.
 
+The API keeps at most one CW directory read in progress. When it takes longer than half a second, the indexer picks up the result on a later pass. The next scan overlaps the start of the read to catch clips published during the delay. The metric `sdr_indexer_cw_listing_started_timestamp_seconds` shows the start time of an outstanding read and returns to zero when it finishes.
+
+Each cycle also checks the text files of up to 64 recent pending voice recordings from the last two hours. This catches retries when the share still reports an old WAV modification time. The regular sweep continues to handle older recordings.
+
 ## Scanned FM and public weather audio
 
 A receiver can load a `scan-plan.json` beside `unified_sdr.py` at process start. Each key is a capture ID. The selected fields override the corresponding environment settings. Use integer Hz for centers and ranges, and seconds for dwell overrides. Check the local queue, restart the receiver container in the same pod, then verify its startup settings and fresh recordings before moving to the next receiver.

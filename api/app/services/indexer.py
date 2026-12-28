@@ -3,7 +3,7 @@ import json
 import os
 import re
 import time as _time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib import error, request
 
@@ -22,7 +22,7 @@ from .tagging import dump_ai_tags, extract_callsign_tags, has_all_ai_tags, is_no
 from .transcription import unlink_artifact, voice_retry_marker_path
 from .transcript_status import CW_NO_DECODE, FAILED_MARKERS, has_transcript_sql, transcript_status
 from .metrics import (
-    indexer_files_indexed, indexer_cycle_duration,
+    indexer_files_indexed, indexer_cycle_duration, cw_listing_started,
     indexer_last_run, indexer_ollama_calls, indexer_ollama_errors,
     aprs_packets_indexed, recordings_total, recordings_with_transcript,
     recordings_with_ai_tags, recordings_with_repeater,
@@ -964,15 +964,22 @@ def recording_source(wav_file, directory_name, frequency_hz):
 
 
 def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dict,
-                    hamdb_budget: dict | None = None, event_loop=None):
+                    hamdb_budget: dict | None = None, event_loop=None, *, listing=None):
     global _last_index_scan_ts
+    # A slow NFS read must not hold a database connection. The next scan
+    # must overlap the start of this read, including files published during it.
+    audio_path = Path(audio_dir)
+    if listing is None:
+        now_ts = _time.time()
+        try:
+            all_names = os.listdir(audio_dir)
+        except OSError:
+            return
+    else:
+        now_ts, all_names = listing
     db = SessionLocal()
     try:
         ensure_recordings_schema(db)
-        audio_path = Path(audio_dir)
-        if not audio_path.exists():
-            return
-        now_ts = _time.time()
         scan_key = f"{mode}:{audio_path.name}"
         previous_scan = _last_index_scan_ts.get(scan_key, 0.0)
         if previous_scan <= 0:
@@ -984,10 +991,6 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
         _budget_deadline = _time.time() + _INDEX_TIME_BUDGET_SEC
         # Fast filename-based prefilter: parse epoch from {freq}_{epoch}.wav
         # to skip old files without NFS stat() calls.
-        try:
-            all_names = os.listdir(audio_dir)
-        except OSError:
-            return
         # A slow directory listing, DB call or model must not move the
         # watermark past WAVs we never visited. Carry each remaining file's
         # original mtime cutoff across yields, including transient stat errors.
@@ -2005,7 +2008,7 @@ def _whisper_confirmed_empty(text_path: str, now: float) -> bool:
     except OSError:
         return False
 
-def _sweep_pending_transcripts(ollama_budget, hamdb_budget):
+def _sweep_pending_transcripts(ollama_budget, hamdb_budget, *, recent_voice=False):
     """
     Query DB for voice/CW recordings with transcript=None and check whether
     their .txt file has since appeared on disk.  This covers the gap where
@@ -2021,15 +2024,17 @@ def _sweep_pending_transcripts(ollama_budget, hamdb_budget):
     global _last_pending_sweep_ts
     db = SessionLocal()
     try:
-        pending = (
-            db.query(Recording)
-            .filter(
-                Recording.mode.in_(["voice", "cw"]),
-                Recording.transcript.is_(None),
-                Recording.audio_path.isnot(None),
-            )
-            .all()
+        query = db.query(Recording).filter(
+            Recording.mode == "voice" if recent_voice else Recording.mode.in_(["voice", "cw"]),
+            Recording.transcript.is_(None),
+            Recording.audio_path.isnot(None),
         )
+        if recent_voice:
+            # The share may cache the old WAV mtime after ASR publishes text.
+            # Use the mode/timestamp index and check only recent pending clips.
+            since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=2)
+            query = query.filter(Recording.timestamp >= since).order_by(Recording.timestamp.desc()).limit(64)
+        pending = query.all()
         updated = 0
         now = _time.time()
         for rec in pending:
@@ -2054,6 +2059,8 @@ def _sweep_pending_transcripts(ollama_budget, hamdb_budget):
 
             transcript = decoded_text(rec.mode, read_transcript(text_path))
             if not transcript:
+                if recent_voice:
+                    continue  # Only the regular sweep handles expiry and cleanup.
                 if rec.mode == "voice":
                     # Empty / missing WAVs can never be transcribed —
                     # the SDR occasionally writes a 0-byte file when
@@ -2120,7 +2127,8 @@ def _sweep_pending_transcripts(ollama_budget, hamdb_budget):
         db.rollback()
     finally:
         db.close()
-    _last_pending_sweep_ts = _time.time()
+    if not recent_voice:
+        _last_pending_sweep_ts = _time.time()
 
 
 def _backfill_frequency_labels(batch_size: int = 5000):
@@ -2242,6 +2250,39 @@ def _cleanup_short_recordings():
     finally:
         db.close()
 
+class _CWListing:
+    """One outstanding directory read across cycles. All DB work stays serial."""
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.task = None
+
+    def _read(self):
+        started = _time.time()
+        cw_listing_started.set(started)
+        try:
+            return started, os.listdir(self.directory)
+        finally:
+            cw_listing_started.set(0)
+
+    async def poll(self, timeout=0.5):
+        if self.task is None:
+            self.task = asyncio.create_task(asyncio.to_thread(self._read))
+        # Cancelling a future cannot stop a kernel read. Keep it until it
+        # finishes instead of consuming another executor thread next cycle.
+        done, _ = await asyncio.wait({self.task}, timeout=timeout)
+        if not done:
+            return None
+        task, self.task = self.task, None
+        try:
+            return task.result()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            print(f"[cw] Directory read failed ({type(exc).__name__}), will retry", flush=True)
+            return None
+
+
 async def run_indexer():
     # Write heartbeat immediately so liveness probe doesn't kill us during a long first cycle
     try:
@@ -2265,6 +2306,7 @@ async def run_indexer():
     except Exception as _aprs_is_err:
         print(f"[APRS-IS] Failed to start: {_aprs_is_err}")
 
+    cw_listing = _CWListing(os.path.join(settings.audio_base_path, "cw"))
     while True:
         _cycle_start = _time.time()
         # Refresh heartbeat at cycle start so a slow-but-healthy cycle
@@ -2353,14 +2395,20 @@ async def run_indexer():
             _hb()
 
             await asyncio.to_thread(
-                index_directory,
-                event_loop=asyncio.get_running_loop(),
-                mode="cw",
-                audio_dir=os.path.join(settings.audio_base_path, "cw"),
-                text_dir=os.path.join(settings.text_base_path, "cw"),
-                ollama_budget=ollama_budget,
-                hamdb_budget=hamdb_budget,
-            )
+                _sweep_pending_transcripts, ollama_budget, hamdb_budget, recent_voice=True)
+            listing = await cw_listing.poll()
+            if listing is not None:
+                await asyncio.to_thread(
+                    index_directory,
+                    event_loop=asyncio.get_running_loop(),
+                    mode="cw",
+                    audio_dir=cw_listing.directory,
+                    text_dir=os.path.join(settings.text_base_path, "cw"),
+                    ollama_budget=ollama_budget,
+                    hamdb_budget=hamdb_budget,
+                    listing=listing,
+                )
+                del listing
             _hb()
 
             _pager_audio_dir = os.path.join(settings.audio_base_path, "pager")
