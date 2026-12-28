@@ -531,7 +531,10 @@ class SquelchRecorder(gr.sync_block):
             rms_db = 10.0 * math.log10(self._sumsq / self._nactive + 1e-30) \
                 if self._nactive else -300.0
             voice_band = self._voice_frames >= max(25, self._fm_frames * 0.25)
-            if self._steady_cw() or (not self.is_cw and rms_db >= NOISE_DISCARD_RMS_DB
+            # A SAME header can arrive without a speech-like interval. Keep
+            # RF-gated weather candidates for the dedicated decoder.
+            weather = self.rf_gated and self.freq_hz in WX_CHANNELS
+            if self._steady_cw() or (not self.is_cw and not weather and rms_db >= NOISE_DISCARD_RMS_DB
                                      and self._tone_frames < 50 and not voice_band):
                 try:
                     os.remove(self._tmp_path)

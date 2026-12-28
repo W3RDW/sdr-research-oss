@@ -31,6 +31,9 @@ API_KEY = os.getenv("TRANSCRIPTION_API_KEY", "").strip()
 API_TIMEOUT = int(os.getenv("TRANSCRIPTION_TIMEOUT_SEC", "3600"))
 RETRY_SEC = int(os.getenv("TRANSCRIPTION_RETRY_SEC", "300"))
 NEMOTRON_MODEL = os.getenv("TRANSCRIPTION_MODEL", "nemotron-transcribe")
+REQUIRE_READY = os.getenv("NEMOTRON_REQUIRE_READY", "false").lower() in ("1", "true", "yes", "on")
+SPEACHES_BASE_URL = os.getenv("SPEACHES_BASE_URL", "").strip().rstrip("/")
+SPEACHES_MODEL = os.getenv("SPEACHES_MODEL", "deepdml/faster-whisper-large-v3-turbo-ct2")
 FALLBACK_WHISPER = os.getenv("NEMOTRON_FALLBACK_WHISPER", "false").lower() in ("1", "true", "yes", "on")
 MODEL_NAME = os.getenv("WHISPER_MODEL", "small")
 WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "cuda")
@@ -233,7 +236,7 @@ class LocalConnection(http.client.HTTPConnection):
         raise ValueError("The transcription endpoint must resolve to a local address")
 
 
-def nemotron_lines(result):
+def asr_lines(result, *, whisper=False):
     # The adapter's top-level text includes timestamps and speaker headings.
     # Missing/invalid segments are errors, never evidence of silence.
     if not isinstance(result, dict) or "error" in result:
@@ -247,6 +250,10 @@ def nemotron_lines(result):
             raise TypeError("Invalid ASR segment")
         if not segment["text"].strip():
             raise ValueError("Blank ASR segment")
+        if whisper and (segment.get("avg_logprob", 0) < LOG_PROB_THRESHOLD
+                        or segment.get("no_speech_prob", 0) > NO_SPEECH_THRESHOLD
+                        or segment.get("compression_ratio", 0) > COMPRESSION_RATIO_THRESHOLD):
+            continue
         lines.extend(speech_lines(segment["text"]))
     return lines
 
@@ -257,14 +264,34 @@ class AdapterError(Exception):
         super().__init__(f"HTTP {status}")
 
 
-def transcribe_nemotron(wav_path):
-    """Stream one WAV to the adapter, which splits long recordings at pauses."""
-    url = urlsplit(BASE_URL)
+def adapter_url(base_url):
+    url = urlsplit(base_url)
     if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
             or url.query or url.fragment):
         raise ValueError("Invalid transcription base URL")
+    return url
+
+
+def nemotron_ready():
+    """The adapter can return HTTP 200 even while the model is stopped."""
+    conn = LocalConnection(adapter_url(BASE_URL))
+    conn.timeout = min(3, API_TIMEOUT)
+    try:
+        conn.request("GET", "/health")
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise AdapterError(response.status)
+            state = json.load(response)
+            return (isinstance(state, dict) and state.get("vllm") == "ready"
+                    and state.get("busy") is False)
+    finally:
+        conn.close()
+
+
+def upload_wav(wav_path, base_url, fields, *, api_key=None, whisper=False):
+    """Stream a complete WAV to one local backend without following redirects."""
+    url = adapter_url(base_url)
     boundary = uuid.uuid4().hex
-    fields = (("model", NEMOTRON_MODEL), ("language", "en"), ("response_format", "json"))
     prefix = "".join(
         f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'
         for name, value in fields
@@ -280,32 +307,62 @@ def transcribe_nemotron(wav_path):
             conn.putrequest("POST", url.path + "/audio/transcriptions")
             conn.putheader("Content-Type", "multipart/form-data; boundary=" + boundary)
             conn.putheader("Content-Length", str(length))
-            if API_KEY:
-                conn.putheader("Authorization", "Bearer " + API_KEY)
+            if api_key:
+                conn.putheader("Authorization", "Bearer " + api_key)
             conn.endheaders(prefix)
             conn.send(audio)
             conn.send(suffix)
         with conn.getresponse() as response:
             if response.status != 200:
                 raise AdapterError(response.status)
-            return nemotron_lines(json.load(response))
+            return asr_lines(json.load(response), whisper=whisper)
     finally:
         conn.close()
 
 
+def transcribe_nemotron(wav_path):
+    fields = (("model", NEMOTRON_MODEL), ("language", "en"), ("response_format", "json"))
+    return upload_wav(wav_path, BASE_URL, fields, api_key=API_KEY)
+
+
+def transcribe_speaches(wav_path):
+    fields = (("model", SPEACHES_MODEL), ("language", "en"),
+              ("response_format", "verbose_json"), ("vad_filter", "true"))
+    return upload_wav(wav_path, SPEACHES_BASE_URL, fields, whisper=True)
+
+
 nemotron_retry_at = 0.0
+
+
+def needs_voice_detection(wav_path):
+    """Give weak FM a VAD pass instead of treating the RF gate as speech."""
+    frequency = parse_voice_frequency_hz(os.path.basename(wav_path))
+    if frequency is None:
+        return False
+    try:
+        with open(os.path.splitext(wav_path)[0] + ".capture.json") as f:
+            capture = json.load(f)
+    except (FileNotFoundError, ValueError):
+        return False
+    return (isinstance(capture, dict) and capture.get("frequency_hz") == frequency
+            and capture.get("voice_band_fraction") == 0)
 
 
 def transcribe_file(wav_path):
     global nemotron_retry_at
     reason = None
     if BACKEND == "nemotron":
-        if time.monotonic() < nemotron_retry_at:
+        if SPEACHES_BASE_URL and needs_voice_detection(wav_path):
+            reason = "voice_activity_check"
+        elif time.monotonic() < nemotron_retry_at:
             reason = "cooldown"
         else:
             try:
-                lines = transcribe_nemotron(wav_path)
-                return lines, {"backend": "nemotron", "model": NEMOTRON_MODEL}
+                if REQUIRE_READY and not nemotron_ready():
+                    reason = "not_ready"
+                else:
+                    lines = transcribe_nemotron(wav_path)
+                    return lines, {"backend": "nemotron", "model": NEMOTRON_MODEL}
             except (AdapterError, OSError, http.client.HTTPException, ValueError, TypeError) as exc:
                 # Never log the endpoint, response body, credentials or transcript.
                 reason = str(exc) if isinstance(exc, AdapterError) else type(exc).__name__
@@ -313,6 +370,11 @@ def transcribe_file(wav_path):
                 # One rejected or undecodable clip must not stall the whole queue.
                 if not isinstance(exc, AdapterError) or exc.status not in (400, 413, 415, 422):
                     nemotron_retry_at = time.monotonic() + RETRY_SEC
+        if SPEACHES_BASE_URL:
+            return transcribe_speaches(wav_path), {
+                "backend": "speaches", "model": SPEACHES_MODEL,
+                "requested_backend": "nemotron", "fallback_reason": reason,
+            }
         if not FALLBACK_WHISPER:
             raise RuntimeError("Nemotron unavailable")
     meta = {"backend": "whisper", "model": MODEL_NAME}

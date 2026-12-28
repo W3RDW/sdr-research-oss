@@ -21,7 +21,7 @@ SCRIPT = Path(__file__).resolve().parents[2] / "decoders/voice/transcribe.py"
 @pytest.fixture
 def load(tmp_path, monkeypatch):
     for name in list(os.environ):
-        if name.startswith(("TRANSCRIPTION_", "TRANSCRIBE_", "WHISPER_", "NEMOTRON_")):
+        if name.startswith(("TRANSCRIPTION_", "TRANSCRIBE_", "WHISPER_", "NEMOTRON_", "SPEACHES_")):
             monkeypatch.delenv(name)
     monkeypatch.setenv("WHISPER_DEVICE", "cpu")
     monkeypatch.setenv("CHUNK_SEC", "1")
@@ -248,3 +248,101 @@ def test_changed_wav_is_not_published(voice, wav):
     voice.scan_once()
     assert wav.with_suffix(".wav.retry").exists()
     assert not wav.with_suffix(".txt").exists()
+
+
+@pytest.fixture
+def shared(load):
+    return load(TRANSCRIPTION_BASE_URL="http://asr.test:8000/v1",
+                TRANSCRIPTION_API_KEY="primary-test-key", NEMOTRON_REQUIRE_READY="true",
+                SPEACHES_BASE_URL="http://fallback.test:8100/v1/", SPEACHES_MODEL="cached-turbo")
+
+
+def wire(sock):
+    return b"".join(call.args[0] for call in sock.sendall.call_args_list)
+
+
+@pytest.mark.parametrize("state", [
+    {"vllm": "stopped", "busy": False}, {"vllm": "starting", "busy": True},
+    {"vllm": "ready", "busy": True}, {"vllm": "ready"}, {}, None,
+])
+def test_warm_model_preflight_and_fallback_isolation(shared, wav, state):
+    check = http_reply(200, state)
+    fallback = http_reply(200, {"segments": [
+        {"text": "Radio check", "avg_logprob": -0.2, "no_speech_prob": 0.01},
+        {"text": "weak", "avg_logprob": -2}, {"text": "noise", "no_speech_prob": 0.9},
+        {"text": "loop", "compression_ratio": 3},
+    ]})
+    socket.create_connection.side_effect = [check, fallback]
+    shared.scan_once()
+    assert socket.create_connection.call_args_list[0].args == (("127.0.0.1", 8000), 3)
+    assert wire(check).startswith(b"GET /health HTTP/1.1")
+    assert b"Authorization" not in wire(check) and b"Authorization" not in wire(fallback)
+    assert wav.read_bytes() not in wire(check)
+    request = wire(fallback)
+    assert b"Host: fallback.test:8100" in request and wav.read_bytes() in request
+    assert b"verbose_json" in request and b"cached-turbo" in request and b"vad_filter" in request
+    assert wav.with_suffix(".txt").read_text() == "Radio check\n"
+    meta = json.loads(wav.with_suffix(".asr.json").read_text())
+    assert meta["backend"] == "speaches" and meta["model"] == "cached-turbo"
+    assert meta["requested_backend"] == "nemotron" and meta["fallback_reason"] == "not_ready"
+    assert not wav.with_suffix(".wav.retry").exists()
+
+
+def test_warm_nemotron_recovers_immediately_after_stopped(shared, wav):
+    check = http_reply(200, {"vllm": "stopped", "busy": False})
+    fallback = http_reply(200, {"segments": []})
+    ready = http_reply(200, {"vllm": "ready", "busy": False})
+    primary = http_reply(200, {"segments": [{"text": "test"}]})
+    socket.create_connection.side_effect = [check, fallback, ready, primary]
+    assert shared.transcribe_file(wav)[1]["backend"] == "speaches"
+    assert shared.transcribe_file(wav)[1]["backend"] == "nemotron"
+    assert b"Bearer primary-test-key" in wire(primary)
+    assert b"primary-test-key" not in wire(ready) + wire(check) + wire(fallback)
+
+
+def test_weak_modulation_requests_vad_before_nemotron(shared, wav):
+    wav.with_suffix(".capture.json").write_text(json.dumps(
+        {"frequency_hz": 146940000, "voice_band_fraction": 0.0}))
+    fallback = http_reply(200, {"segments": []})
+    shared.scan_once()
+    assert socket.create_connection.call_count == 1
+    assert b"Host: fallback.test:8100" in wire(fallback)
+    assert b"Authorization" not in wire(fallback)
+    assert json.loads(wav.with_suffix(".asr.json").read_text())["fallback_reason"] == "voice_activity_check"
+    assert wav.with_suffix(".txt").read_text() == "[no speech detected]\n"
+    assert wav.is_file()
+
+
+@pytest.mark.parametrize("status,payload", [(503, {}), (307, {}), (200, {"text": "bad"})])
+def test_failed_fallback_keeps_retry_marker(shared, wav, status, payload):
+    check = http_reply(200, {"vllm": "ready", "busy": False})
+    primary = http_reply(503, {})
+    fallback = http_reply(status, payload)
+    socket.create_connection.side_effect = [check, primary, fallback]
+    shared.scan_once()
+    assert wav.with_suffix(".wav.retry").exists()
+    assert not wav.with_suffix(".txt").exists()
+    assert b"Authorization" not in wire(fallback)
+    http_reply(200, {"segments": []})
+    assert shared.transcribe_file(wav)[1]["fallback_reason"] == "cooldown"
+
+
+def test_unreachable_preflight_and_untrusted_fallback(shared, wav):
+    socket.getaddrinfo.side_effect = [
+        [(None, None, None, None, ("127.0.0.1", 8000))],
+        [(None, None, None, None, ("8.8.8.8", 8100))],
+    ]
+    socket.create_connection.side_effect = TimeoutError()
+    shared.scan_once()
+    assert wav.with_suffix(".wav.retry").exists()
+    assert not wav.with_suffix(".txt").exists()
+    assert socket.create_connection.call_count == 1
+
+
+def test_warm_only_without_fallback_defers_while_stopped(voice, wav):
+    voice.REQUIRE_READY = True
+    check = http_reply(200, {"vllm": "stopped", "busy": False})
+    voice.scan_once()
+    assert wav.with_suffix(".wav.retry").exists()
+    assert not wav.with_suffix(".txt").exists()
+    assert b"POST" not in wire(check)
