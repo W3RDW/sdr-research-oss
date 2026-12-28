@@ -96,7 +96,7 @@ function PlayerPage() {
     setRetranscribeMsg(null);
     try {
       await retranscribeRecording(Number(id));
-      setRetranscribeMsg("Transcript cleared — Whisper will re-transcribe on next cycle (~30s).");
+      setRetranscribeMsg("Queued for another transcription attempt.");
       setTimeout(() => {
         setRetranscribeMsg(null);
         queryClient.invalidateQueries({ queryKey: ["file", id] });
@@ -111,7 +111,7 @@ function PlayerPage() {
   const handleReclassify = useCallback(async (newMode: "voice" | "cw") => {
     if (!id) return;
     const label = newMode === "cw" ? "CW (Morse)" : "Voice (FM)";
-    if (!window.confirm(`Reclassify as ${label}? The audio file will be moved and re-queued for ${newMode === "cw" ? "CW decoding" : "Whisper transcription"}.`)) return;
+    if (!window.confirm(`Reclassify as ${label}? The audio file will be moved and re-queued for ${newMode === "cw" ? "CW decoding" : "voice transcription"}.`)) return;
     setTagBusy(true);
     setReclassifyMsg(null);
     try {
@@ -159,6 +159,7 @@ function PlayerPage() {
   const { data: recording, isLoading, error } = useQuery({
     queryKey: ["file", id],
     queryFn: () => getFile(Number(id)),
+    refetchInterval: (query) => query.state.data?.transcript_status === "pending" ? 15_000 : false,
     enabled: !!id,
   });
 
@@ -186,7 +187,7 @@ function PlayerPage() {
   const { data: waveformData } = useQuery({
     queryKey: ["waveform", id],
     queryFn: () => getWaveform(Number(id)),
-    enabled: !!id,
+    enabled: !!id && !!recording?.has_audio,
     staleTime: 10 * 60 * 1000,
   });
 
@@ -282,12 +283,12 @@ function PlayerPage() {
           >
             Re-tag
           </button>
-          {recording.mode !== "aprs" && (
+          {recording.has_audio && ["voice", "cw"].includes(recording.mode) && (
             <button
               onClick={handleRetranscribe}
               disabled={tagBusy}
               className="px-3 py-1 bg-gray-700 hover:bg-gray-600 rounded text-xs font-medium disabled:opacity-50"
-              title="Delete transcript — Whisper will re-transcribe on next cycle"
+              title="Clear transcript and queue the recording for decoding"
             >
               Re-transcribe
             </button>
@@ -307,7 +308,7 @@ function PlayerPage() {
               onClick={() => handleReclassify("voice")}
               disabled={tagBusy}
               className="px-3 py-1 bg-blue-900 hover:bg-blue-800 text-blue-200 rounded text-xs font-medium disabled:opacity-50"
-              title="Move to Whisper decoder — use if this is voice misclassified as CW"
+              title="Move to voice decoder — use if this is voice misclassified as CW"
             >
               Reclassify as Voice
             </button>
@@ -372,13 +373,13 @@ function PlayerPage() {
         </div>
 
         <div className="flex gap-3 mt-3">
-          <a
+          {recording.has_audio && <a
             href={getStreamUrl(recording.id)}
             download={recording.filename}
             className="px-3 py-1.5 bg-gray-700 hover:bg-gray-600 rounded text-sm font-medium"
           >
             Download audio
-          </a>
+          </a>}
           {recording.transcript_status === "yes" && recording.transcript && (
             <button
               onClick={() => copyTranscript(recording.transcript!)}
@@ -387,17 +388,22 @@ function PlayerPage() {
               {copied ? "Copied!" : "Copy transcript"}
             </button>
           )}
-          <button
+          {recording.has_audio && <button
             onClick={() => navigate(`/compare?left=${recording.id}`)}
             className="px-3 py-1.5 bg-gray-700 hover:bg-gray-600 rounded text-sm font-medium"
             title="Compare this recording side-by-side with another"
           >
             Compare with...
-          </button>
+          </button>}
         </div>
       </div>
 
-      <div className="bg-gray-800 rounded-lg p-4 mb-6">
+      {recording.source_audio_id && (
+        <Link className="block text-green-400 mb-4" to={`/player/${recording.source_audio_id}`}>
+          Play the source weather recording
+        </Link>
+      )}
+      {recording.has_audio && <div className="bg-gray-800 rounded-lg p-4 mb-6">
         <div className="flex items-center gap-3 mb-4">
           <span className="text-sm font-medium text-gray-300">Waveform</span>
           <label className="relative inline-flex items-center cursor-pointer">
@@ -427,7 +433,7 @@ function PlayerPage() {
           audioDuration={waveformData?.duration}
           showSpectrogram={showSpectrogram}
         />
-      </div>
+      </div>}
 
       {/* Transcript */}
       <div className="bg-gray-800 rounded-lg p-4">

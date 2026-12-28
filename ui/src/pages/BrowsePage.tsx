@@ -593,7 +593,7 @@ function BrowsePage() {
             to={`/player/${recording.id}`}
             className="text-green-400 hover:text-green-300 text-sm font-medium"
           >
-            Play
+            {recording.has_audio === false ? "View" : "Play"}
           </Link>
           <button
             onClick={() => {

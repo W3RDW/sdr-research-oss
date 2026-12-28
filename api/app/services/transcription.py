@@ -56,8 +56,8 @@ def unlink_artifact(path: str):
     except FileNotFoundError:
         pass
     stem, ext = os.path.splitext(path)
-    suffix = {".txt": ".asr.json", ".wav": ".capture.json"}.get(ext)
-    if suffix:
+    companions = {".txt": (".asr.json",), ".wav": (".capture.json", ".eas.checked")}
+    for suffix in companions.get(ext, ()):
         try:
             os.remove(stem + suffix)
         except FileNotFoundError:

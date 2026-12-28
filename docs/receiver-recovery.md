@@ -34,3 +34,26 @@ See the [watchdog](../watchdog/README.md) for restart limits. Use synthetic sign
 Staged receivers clean up incomplete local files on startup. They skip shared archive listings, because an NFS directory read can delay the rename that publishes a completed clip. A retry copies over its own destination part. Losing the pod before delivery can leave an incomplete remote part, which is ignored by the decoder and indexer.
 
 The CW worker reads the audio directory incrementally and checks matching text files individually. Unseen clips from the past hour take priority as their directory entries arrive. Each pass also checks up to 64 older or previously completed clips for late delivery or manual retries. Progress during a scan means directory entries are arriving. Check published clips, completed decodes and indexed results separately.
+
+## Scanned FM and public weather audio
+
+A receiver can load a `scan-plan.json` beside `unified_sdr.py` at process start. Each key is a capture ID. The selected fields override the corresponding environment settings. Use integer Hz for centers and ranges, and seconds for dwell overrides. Check the local queue, restart the receiver container in the same pod, then verify its startup settings and fresh recordings before moving to the next receiver.
+
+This example assumes a 2.4 MS/s tuner capable of receiving both centers. Use a primary center and fixed monitor appropriate for your local amateur band.
+
+```json
+{
+  "example": {
+    "SCAN_CENTERS": [162707500, 1293927500],
+    "SCAN_DURATIONS_SEC": {"162707500": 30},
+    "FM_RECORD_BANDS_HZ": "162400000,162425000,162450000,162475000,162500000,162525000,162550000,433000000-450000000,1293000000-1295000000",
+    "FFT_INTERVAL": 0.25,
+    "SLOT_RECYCLE_SEC": 8,
+    "AUTO_SQUELCH_MARGIN_DB": 6
+  }
+}
+```
+
+During a weather visit the receiver selects the strongest enabled NOAA channel above the noise threshold. The voice worker transcribes the WAV. The EAS worker checks the same audio for SAME headers. Run the EAS script repeatedly. It returns a nonzero status on decoder errors and leaves the clip available for another attempt. A successful scan without a header marks the WAV with a sibling `.eas.checked` file until normal removal. Routine weather clips follow voice retention. Verified headers are separate text records with their own retention. Test messages are labeled separately.
+
+The Weather page separates radio history from online NWS alerts. A receiver can miss alerts during retunes, between visits or in poor reception. Use official warning services for safety.

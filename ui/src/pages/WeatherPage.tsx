@@ -1,5 +1,6 @@
 import "leaflet/dist/leaflet.css";
 import L from "leaflet";
+import { Link } from "react-router-dom";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -12,6 +13,7 @@ import {
   useMap,
 } from "react-leaflet";
 import {
+  browseFiles,
   getForecast,
   getMesoscaleDiscussions,
   getMetars,
@@ -139,7 +141,7 @@ export default function WeatherPage() {
   const [reportDate, setReportDate] = useState<"today" | "yesterday">("today");
   const [selectedAlertId, setSelectedAlertId] = useState<string | null>(null);
 
-  const { data: stationCenter } = useQuery({
+  const { data: stationCenter, isError: stationError } = useQuery({
     queryKey: ["station-center-weather"],
     queryFn: getStationCenter,
     staleTime: Infinity,
@@ -150,13 +152,17 @@ export default function WeatherPage() {
     : DEFAULT_CENTER;
 
   // Data fetching
-  const { data: alertsResp } = useQuery({
+  const { data: alertsResp, isError: alertsError } = useQuery({
     queryKey: ["weather-alerts", center[0], center[1]],
     queryFn: () => getWeatherAlerts(center[0], center[1]),
     refetchInterval: 60_000,
     staleTime: 30_000,
     enabled: !!stationCenter,
   });
+
+  const warningsUnavailable = stationError || alertsError;
+  const warningsStale = alertsResp && Date.now() - Date.parse(alertsResp.fetched_at) > 180_000;
+  const warningsCurrent = alertsResp && !warningsUnavailable && !warningsStale;
 
   const { data: metarsResp } = useQuery({
     queryKey: ["weather-metars", center[0], center[1]],
@@ -232,7 +238,7 @@ export default function WeatherPage() {
       ? `${radarHost}${currentFrame.path}/256/{z}/{x}/{y}/8/1_1.png`
       : null;
 
-  const alerts = useMemo(() => alertsResp?.alerts ?? [], [alertsResp?.alerts]);
+  const alerts = useMemo(() => warningsCurrent ? alertsResp.alerts : [], [alertsResp, warningsCurrent]);
   const metars = metarsResp?.metars ?? [];
   const forecastPeriods = forecastResp?.periods ?? [];
   const reports = reportsResp?.reports ?? [];
@@ -328,7 +334,7 @@ export default function WeatherPage() {
       {/* Layer toolbar */}
       <div className="flex flex-wrap items-center gap-3 text-xs text-gray-300">
         <ToggleChip on={showRadar} setOn={setShowRadar} accent="sky">Radar</ToggleChip>
-        <ToggleChip on={showAlerts} setOn={setShowAlerts} accent="red">Alerts ({alerts.length})</ToggleChip>
+        <ToggleChip on={showAlerts} setOn={setShowAlerts} accent="red">NWS {warningsCurrent ? `(${alerts.length})` : "—"}</ToggleChip>
         <ToggleChip on={showOutlook} setOn={setShowOutlook} accent="amber">SPC Day {spcDay}</ToggleChip>
         <ToggleChip on={showReports} setOn={setShowReports} accent="purple">
           Storm Reports ({reportsResp?.count ?? 0})
@@ -512,11 +518,20 @@ export default function WeatherPage() {
 
         {/* Side panel */}
         <div className="flex flex-col gap-3 overflow-y-auto pr-1 min-h-0">
-          {selectedAlert ? (
+          {!warningsCurrent ? (
+            <Panel title="National Weather Service · online">
+              <p className="text-sm text-amber-300">
+                {warningsUnavailable ? "Alert feed unavailable." : warningsStale
+                  ? "Alert feed is stale." : "Checking for alerts…"}
+              </p>
+            </Panel>
+          ) : selectedAlert ? (
             <AlertDetailPanel alert={selectedAlert} onClose={() => setSelectedAlertId(null)} />
           ) : (
             <AlertsPanel alerts={alerts} onSelect={setSelectedAlertId} />
           )}
+
+          <WeatherRadioPanel />
 
           {closestMetar && <CurrentConditionsPanel metar={closestMetar} />}
 
@@ -575,6 +590,48 @@ function ToggleChip({
   );
 }
 
+function WeatherRadioPanel() {
+  const query = (mode: "voice" | "eas") => ({
+    queryKey: ["weather-radio", mode],
+    queryFn: ({ signal }: { signal: AbortSignal }) => browseFiles({
+      mode, frequency_min: 162400000, frequency_max: 162550000,
+      limit: 3, has_transcript: mode === "eas" ? true : undefined,
+    }, signal),
+    refetchInterval: 60_000,
+  });
+  const audio = useQuery(query("voice"));
+  const events = useQuery(query("eas"));
+  return (
+    <Panel title="NOAA Weather Radio · received">
+      <p className="text-xs text-gray-400 mb-2">
+        Intermittent scans can miss alerts. Use official warnings for safety.
+      </p>
+      {audio.isError ? <p>Audio history unavailable.</p> : audio.isPending
+        ? <p>Checking audio…</p> : !audio.data.items.length
+          ? <p>No weather audio recorded.</p>
+          : audio.data.items.map((clip) => (
+            <Link key={clip.id} to={`/player/${clip.id}`}
+              className="block border-t border-gray-700 py-2 text-xs hover:text-green-300">
+              <span className="text-green-400">Play · {clip.frequency_label}</span>
+              <div>{formatDateTime(clip.timestamp)} · {clip.has_transcript ? "Transcript ready"
+                : clip.transcript_status === "pending" ? "Transcription pending" : "Audio only"}</div>
+            </Link>
+          ))}
+      <h4 className="mt-2 text-xs font-semibold">SAME header history</h4>
+      {events.isError ? <p>Header history unavailable.</p> : events.isPending
+        ? <p>Checking headers…</p> : !events.data.items.length
+          ? <p className="text-xs text-gray-400">No decoded headers.</p>
+          : events.data.items.map((event) => (
+            <Link key={event.id} to={`/player/${event.id}`} className="block text-xs py-1 hover:text-green-300">
+              {event.ai_tags?.includes("same_test") ? "Test" : "Event"}
+              {" "}{event.ai_tags?.filter((tag) => /^[A-Z]{3}$/.test(tag)).join(", ")}
+              {" · "}{formatDateTime(event.timestamp)}
+            </Link>
+          ))}
+    </Panel>
+  );
+}
+
 function AlertsPanel({
   alerts,
   onSelect,
@@ -588,7 +645,7 @@ function AlertsPanel({
       (a.expires || "").localeCompare(b.expires || ""),
   );
   return (
-    <Panel title={`Active Alerts (${alerts.length})`}>
+    <Panel title={`NWS online · Active alerts (${alerts.length})`}>
       {sorted.length === 0 ? (
         <div className="text-sm text-gray-500 italic">No active alerts in your area.</div>
       ) : (

@@ -1,79 +1,52 @@
 #!/bin/sh
-set -e
-
-AUDIO_DIR="/data/audio/voice"
-OUT_DIR="/data/text/eas"
-MIN_FILE_AGE_SEC="${MIN_FILE_AGE_SEC:-15}"
-
-# NOAA Weather Radio / EAS SAME frequencies (Hz):
-#   162.400, 162.425, 162.450, 162.475, 162.500, 162.525, 162.550 MHz
-#   All captured when dongle centers at 162.5 MHz (window: 161.3–163.7 MHz)
-is_eas_freq() {
-  freq="$1"
-  [ "$freq" -ge 162000000 ] && [ "$freq" -le 163000000 ]
-}
-
-# SAME event codes that indicate emergency alerts (trigger immediate log line)
-is_emergency_event() {
-  code="$1"
-  case "$code" in
-    TOR|SVR|EWW|FFW|WSW|BZW|HUW|TSW|EAN|EAT|NUW|RHW|LAE|CEM) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
+# One pass over the seven public NOAA Weather Radio channels. Only confirmed
+# SAME headers go into the event directory. Never publish a decoder failure.
+set -eu
+AUDIO_DIR=${AUDIO_DIR:-/data/audio/voice}
+OUT_DIR=${OUT_DIR:-/data/text/eas}
+MIN_FILE_AGE_SEC=${MIN_FILE_AGE_SEC:-15}
+SCAN_WINDOW_SEC=${SCAN_WINDOW_SEC:-86400}
 mkdir -p "$OUT_DIR"
-
-for f in "$AUDIO_DIR"/*.wav; do
-  [ -e "$f" ] || continue
-
-  base=$(basename "$f" .wav)
-  freq=$(printf '%s' "$base" | cut -d_ -f1)
-
-  case "$freq" in
-    ''|*[!0-9]*) continue ;;
+test -r "$AUDIO_DIR" && test -d "$AUDIO_DIR" || exit 1
+command -v sox >/dev/null
+multimon-ng -h 2>&1 | grep -qw EAS || exit 1
+now=$(date +%s)
+raw=$(mktemp)
+trap 'rm -f "$raw"' EXIT
+errors=0
+for f in "$AUDIO_DIR"/162*.wav; do
+  base=${f##*/}
+  base=${base%.wav}
+  case "${base%_*}" in
+    162400000|162425000|162450000|162475000|162500000|162525000|162550000) ;;
+    *) continue ;;
   esac
-
-  is_eas_freq "$freq" || continue
-
+  epoch=${base##*_}
+  case "$epoch" in ''|*[!0-9]*) continue ;; esac
+  [ "$epoch" -ge "$((now - SCAN_WINDOW_SEC))" ] || continue
   out="$OUT_DIR/$base.txt"
+  checked="$AUDIO_DIR/$base.eas.checked"
+  if [ -s "$out" ] || [ -f "$checked" ]; then continue; fi
+  mtime=$(stat -c %Y "$f") || { errors=1; continue; }
+  [ "$((now - mtime))" -ge "$MIN_FILE_AGE_SEC" ] || continue
 
-  if [ -f "$out" ] && [ -s "$out" ]; then
+  # multimon-ng can exit successfully even if its SoX subprocess failed.
+  # Check conversion separately, using short-lived local mono PCM.
+  if ! sox "$f" -t raw -e signed-integer -b 16 -c 1 -r 22050 "$raw" ||
+     [ ! -s "$raw" ] || ! decoded=$(multimon-ng -q -t raw -a EAS "$raw"); then
+    echo "EAS decode failed, will retry" >&2
+    errors=1
     continue
   fi
-
-  now=$(date +%s)
-  mtime=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")
-  age=$((now - mtime))
-  if [ "$age" -lt "$MIN_FILE_AGE_SEC" ]; then
-    continue
-  fi
-
-  echo "Decoding EAS/SAME from $f"
-
-  # multimon-ng EAS decodes SAME header/end tones embedded in the audio.
-  # Output lines look like: "EAS: ZCZC-ORG-EVT-PSSCCC+TTTT-JJJHHMM-LLLLLLLL-"
-  decoded=$(multimon-ng -q -t wav -a EAS "$f" 2>/dev/null | grep -v '^$' || true)
-
-  if [ -z "$decoded" ]; then
-    # No SAME tones found — normal for routine WX audio without alerts.
-    # Write a marker so we don't re-scan on the next cycle.
-    printf '%s\n' "EAS_NO_ALERT" > "$out.tmp"
+  # Ignore partial headers, end-of-message tones and repeated copies.
+  headers=$(printf '%s\n' "$decoded" | awk '/^EAS: ZCZC-/ && !seen[$0]++')
+  if [ -n "$headers" ]; then
+    printf '%s\n' "$headers" > "$out.tmp"
     mv "$out.tmp" "$out"
-    continue
+    echo "SAME header decoded"
+  else
+    touch "$checked"
+    echo "Weather audio checked, no SAME header"
   fi
-
-  # Write the decoded SAME message(s)
-  printf '%s\n' "$decoded" > "$out.tmp"
-  mv "$out.tmp" "$out"
-  echo "EAS: $f -> alert decoded"
-
-  # Log emergency events for visibility
-  printf '%s\n' "$decoded" | while IFS= read -r line; do
-    # Extract event code (4th field in ZCZC header, e.g. TOR, SVR, FFW)
-    evt=$(printf '%s' "$line" | sed -n 's/.*ZCZC-[^-]*-\([A-Z]*\)-.*/\1/p')
-    if [ -n "$evt" ] && is_emergency_event "$evt"; then
-      echo "*** EAS EMERGENCY ALERT: event=$evt file=$f ***"
-    fi
-  done
 done
+exit "$errors"

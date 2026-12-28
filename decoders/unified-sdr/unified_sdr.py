@@ -13,12 +13,49 @@ from bandplan import (
     DEFAULT_FM_RECORD_BANDS,
     classify_peak_for_recording,
     frequency_matches,
+    in_frequency_ranges,
     parse_frequency_ranges,
 )
 
 # ---------------------------------------------------------------------------
 # Configuration (all overridable via environment)
 # ---------------------------------------------------------------------------
+CAPTURE_ID = os.getenv("CAPTURE_ID", "default").strip() or "default"
+
+
+def load_scan_plan(directory, capture_id):
+    """Read only tuning settings from a mounted plan on process startup."""
+    try:
+        with open(os.path.join(directory, "scan-plan.json")) as f:
+            plan = json.load(f).get(capture_id, {})
+    except FileNotFoundError:
+        return {}
+    allowed = {"SCAN_CENTERS", "SCAN_DURATIONS_SEC", "FM_RECORD_BANDS_HZ",
+               "FFT_INTERVAL", "SLOT_RECYCLE_SEC", "AUTO_SQUELCH_MARGIN_DB"}
+    if not isinstance(plan, dict) or plan.keys() - allowed:
+        raise ValueError(f"Invalid scan plan keys for {capture_id}")
+    centers = plan.get("SCAN_CENTERS", [])
+    if not isinstance(centers, list) or any(type(c) is not int or not 0 < c < 2**32 for c in centers):
+        raise ValueError("Scan centers must be integer Hz")
+    durations = plan.get("SCAN_DURATIONS_SEC", {})
+    if not isinstance(durations, dict) or any(
+            int(c) not in centers or not 0 < float(t) <= 3600 for c, t in durations.items()):
+        raise ValueError("Invalid dwell override")
+    for key in ("FFT_INTERVAL", "SLOT_RECYCLE_SEC", "AUTO_SQUELCH_MARGIN_DB"):
+        if key in plan and not 0 < float(plan[key]) <= 3600:
+            raise ValueError(f"Invalid {key}")
+    return plan
+
+
+# A projected plan can change without replacing a pod and losing staged
+# audio. Legacy deployments without a plan continue using environment values.
+SCAN_PLAN = load_scan_plan(os.path.dirname(os.path.abspath(__file__)), CAPTURE_ID) if "__file__" in globals() else {}
+
+
+def scan_setting(key, default=None):
+    return SCAN_PLAN.get(key, os.getenv(key, default))
+
+
 RTL_TCP_HOST   = os.getenv("RTL_TCP_HOST", "rtl-tcp.sdr-research.svc.cluster.local")
 _rtl_port_raw  = os.getenv("RTL_TCP_PORT", "1234")  # k8s injects "tcp://IP:PORT"; extract just the port
 RTL_TCP_PORT   = int(_rtl_port_raw.rsplit(":", 1)[-1].strip("/"))
@@ -27,9 +64,11 @@ RTL_TCP_PORT   = int(_rtl_port_raw.rsplit(":", 1)[-1].strip("/"))
 OSMOSDR_ARGS   = os.getenv("OSMOSDR_ARGS", "")
 SAMPLE_RATE    = int(os.getenv("SAMPLE_RATE", "2400000"))
 DWELL_CENTER   = int(os.getenv("DWELL_CENTER_HZ", "146000000"))
-SCAN_CENTERS   = json.loads(os.getenv("SCAN_CENTERS", "[]"))
+SCAN_CENTERS   = SCAN_PLAN["SCAN_CENTERS"] if "SCAN_CENTERS" in SCAN_PLAN else json.loads(os.getenv("SCAN_CENTERS", "[]"))
 DWELL_SEC      = float(os.getenv("DWELL_SEC", "60"))
 SCAN_SEC       = float(os.getenv("SCAN_SEC", "5"))
+SCAN_DURATIONS = SCAN_PLAN.get("SCAN_DURATIONS_SEC", {})
+WX_CHANNELS = tuple(range(162_400_000, 162_550_001, 25_000))
 
 SQUELCH_OPEN   = float(os.getenv("SQUELCH_OPEN_DB", "-50"))
 SQUELCH_CLOSE  = float(os.getenv("SQUELCH_CLOSE_DB", "-55"))
@@ -49,7 +88,7 @@ RF_SQUELCH_DB  = float(os.getenv("RF_SQUELCH_DB", "-50"))
 # conditions. RF_SQUELCH_DB is the initial threshold until the first
 # measurement. Set AUTO_SQUELCH=0 to keep a fixed threshold.
 AUTO_SQUELCH            = os.getenv("AUTO_SQUELCH", "1") not in ("0", "false", "no")
-AUTO_SQUELCH_MARGIN_DB  = float(os.getenv("AUTO_SQUELCH_MARGIN_DB", "6"))
+AUTO_SQUELCH_MARGIN_DB  = float(scan_setting("AUTO_SQUELCH_MARGIN_DB", "6"))
 AUTO_SQUELCH_INTERVAL   = float(os.getenv("AUTO_SQUELCH_INTERVAL_SEC", "2"))
 # Floor estimate follows drops immediately, rises slowly (dB per interval) so a
 # transmission does not drag the floor up; it never rises while recording.
@@ -67,7 +106,7 @@ NOISE_DISCARD_RMS_DB    = float(os.getenv("NOISE_DISCARD_RMS_DB", "-9"))
 ACTIVE_AUDIO_RMS        = 10 ** (-60 / 20.0)
 
 FFT_SIZE       = int(os.getenv("FFT_SIZE", "4096"))
-FFT_INTERVAL   = float(os.getenv("FFT_INTERVAL", "1.0"))
+FFT_INTERVAL   = float(scan_setting("FFT_INTERVAL", "1.0"))
 ENERGY_THRESH  = float(os.getenv("ENERGY_THRESH_DB", "10"))
 
 AUDIO_RATE_FM  = 48000
@@ -80,7 +119,7 @@ PPM_CORRECTION = int(os.getenv("PPM_CORRECTION", "0")) # crystal PPM error; cali
 CW_BW          = 200
 FM_BW_THRESH   = 5000   # >5 kHz -3dB bw → FM, else CW
 FM_RECORD_BANDS = parse_frequency_ranges(
-    os.getenv("FM_RECORD_BANDS_HZ"), DEFAULT_FM_RECORD_BANDS
+    scan_setting("FM_RECORD_BANDS_HZ"), DEFAULT_FM_RECORD_BANDS
 )
 CW_RECORD_BANDS = parse_frequency_ranges(
     os.getenv("CW_RECORD_BANDS_HZ"), DEFAULT_CW_RECORD_BANDS
@@ -91,7 +130,7 @@ NUM_DYN_CW     = int(os.getenv("NUM_DYN_CW", "4"))
 # An FM signal's modulation sidebands must not consume separate receiver slots.
 DYN_SLOT_FREQ_TOLERANCE_HZ = int(os.getenv("DYN_SLOT_FREQ_TOLERANCE_HZ", "7500"))
 CW_SLOT_FREQ_TOLERANCE_HZ = int(os.getenv("CW_SLOT_FREQ_TOLERANCE_HZ", "250"))
-SLOT_RECYCLE_SEC = float(os.getenv("SLOT_RECYCLE_SEC", "300"))
+SLOT_RECYCLE_SEC = float(scan_setting("SLOT_RECYCLE_SEC", "300"))
 # Slots are pre-wired; deactivation does not mutate the GNU Radio graph.
 # VHF airband ACARS (128-132 MHz) uses AM modulation — must use envelope detection,
 # not NBFM. Intercept these frequencies before FM/CW slot routing.
@@ -109,7 +148,6 @@ RF_SETTLE_SEC  = float(os.getenv("RF_SETTLE_SEC", "0.3"))
 # frequency for a cooldown. 0 rollovers disables the guard.
 NOISE_GUARD_ROLLOVERS    = int(os.getenv("NOISE_GUARD_ROLLOVERS", "3"))
 NOISE_GUARD_COOLDOWN_SEC = float(os.getenv("NOISE_GUARD_COOLDOWN_SEC", "1800"))
-CAPTURE_ID     = os.getenv("CAPTURE_ID", "default").strip() or "default"
 FIXED_MONITOR_HZ = int(os.getenv("FIXED_MONITOR_HZ", "146520000"))
 
 VOICE_DIR      = "/data/audio/voice"
@@ -405,6 +443,8 @@ class SquelchRecorder(gr.sync_block):
         self._envelope = []
         self._remainder = np.empty(0, dtype=np.float32)
         self._tone_frames = 0
+        self._voice_frames = 0
+        self._fm_frames = 0
         print(f"[REC] Opened {path}", flush=True)
         return True
 
@@ -444,12 +484,17 @@ class SquelchRecorder(gr.sync_block):
         frames = data[:end].reshape(-1, width)
         if self.is_cw:
             self._envelope.extend(np.mean(frames, axis=1))
-        elif self._sstv:
-            # SSTV uses strong tones at 1100-2300 Hz. A loud signal may
-            # bypass the voice noise gate only with sustained tonal energy.
+        elif self.rf_gated:
+            # Loud modulation and wideband hiss can have the same RMS.
+            # Accumulate only gate-open audio, excluding preroll and tail.
             power = np.abs(np.fft.rfft(frames, axis=1)) ** 2
-            band = power[:, 11:24].sum(axis=1)
-            self._tone_frames += int(np.count_nonzero(band > 0.7 * power.sum(axis=1)))
+            total = power.sum(axis=1)
+            voice = power[:, 3:36].sum(axis=1)  # 300–3500 Hz at 100 Hz/bin
+            self._fm_frames += len(frames)
+            self._voice_frames += int(np.count_nonzero(voice > 0.55 * total))
+            if self._sstv:
+                band = power[:, 11:24].sum(axis=1)
+                self._tone_frames += int(np.count_nonzero(band > 0.7 * total))
 
     def _steady_cw(self):
         if not self.is_cw or not self._cw_guard or len(self._envelope) < 310:
@@ -464,7 +509,7 @@ class SquelchRecorder(gr.sync_block):
         return bool(interior.min() > 0.7 * interior.max())
 
     def _write_audio(self, samples):
-        if (self.is_cw and self._cw_guard) or (self._sstv and self._tone_frames < 50):
+        if self.is_cw and self._cw_guard:
             self._measure_modulation(samples)
         pcm = (np.clip(samples * self.pcm_gain, -1.0, 1.0) * 32767).astype(np.int16)
         self.wf.writeframes(pcm.tobytes())
@@ -474,7 +519,9 @@ class SquelchRecorder(gr.sync_block):
         if self.wf is None:
             return
         self.wf.close()
-        if self.samples_written - self._preroll_written < self.min_samples:
+        min_active = min(self.min_samples, self.audio_rate // 4)
+        if (self.samples_written - self._preroll_written < self.min_samples
+                or (self.rf_gated and self._nactive < min_active)):
             try:
                 os.remove(self._tmp_path)
                 print(f"[REC] Discarded short recording {self.current_path}", flush=True)
@@ -483,8 +530,9 @@ class SquelchRecorder(gr.sync_block):
         else:
             rms_db = 10.0 * math.log10(self._sumsq / self._nactive + 1e-30) \
                 if self._nactive else -300.0
+            voice_band = self._voice_frames >= max(25, self._fm_frames * 0.25)
             if self._steady_cw() or (not self.is_cw and rms_db >= NOISE_DISCARD_RMS_DB
-                                     and self._tone_frames < 50):
+                                     and self._tone_frames < 50 and not voice_band):
                 try:
                     os.remove(self._tmp_path)
                     print(f"[REC] Discarded noise recording {self.current_path} "
@@ -501,6 +549,8 @@ class SquelchRecorder(gr.sync_block):
                                    "pcm_gain": self.pcm_gain,
                                    "sstv_candidate": self._tone_frames >= 50,
                                    "preroll_seconds": self._preroll_written / self.audio_rate,
+                                   "active_seconds": self._nactive / self.audio_rate,
+                                   "voice_band_fraction": self._voice_frames / max(1, self._fm_frames),
                                    "unscaled_active_rms_db": rms_db}, metadata)
                     os.replace(metadata_path + ".tmp", metadata_path)
                     os.rename(self._tmp_path, self.current_path)
@@ -551,6 +601,10 @@ class SquelchRecorder(gr.sync_block):
 
     def work(self, input_items, output_items):
         samples = input_items[0]
+        # Some demodulators emit non-finite samples on a gate transition.
+        # Never let a single invalid value poison RMS or the PCM conversion.
+        if not np.isfinite(samples).all():
+            samples = np.nan_to_num(samples, nan=0.0, posinf=0.0, neginf=0.0)
         n = len(samples)
         # The second input is RF power AFTER the RF gate. The audio input is
         # demodulated BEFORE that gate, preserving a bounded lead-in buffer.
@@ -596,6 +650,8 @@ class SquelchRecorder(gr.sync_block):
                 if rms > ACTIVE_AUDIO_RMS:
                     self._sumsq += rms * rms * len(measured)
                     self._nactive += len(measured)
+                    if self.rf_gated:
+                        self._measure_modulation(measured)
                 # Roll over when the recording hits the max duration.
                 if self.samples_written >= self.max_samples:
                     print(f"[REC] Max duration reached, rolling over {self.current_path}", flush=True)
@@ -980,7 +1036,7 @@ class UnifiedSDR(gr.top_block):
         target["xlate"].set_center_freq(offset)
         target["recorder"].activate(freq_hz, out_dir)
         target["sq_state"].clear()
-        if noise_floor is not None:
+        if AUTO_SQUELCH and noise_floor is not None:
             target["sq_state"]["floor"] = noise_floor
             threshold = min(max(noise_floor + AUTO_SQUELCH_MARGIN_DB,
                                 AUTO_SQUELCH_MIN_DB), AUTO_SQUELCH_MAX_DB)
@@ -1009,7 +1065,7 @@ class UnifiedSDR(gr.top_block):
         target["xlate"].set_center_freq(offset)
         target["recorder"].activate(freq_hz)
         target["sq_state"].clear()
-        if noise_floor is not None:
+        if AUTO_SQUELCH and noise_floor is not None:
             target["sq_state"]["floor"] = noise_floor
             threshold = min(max(noise_floor + AUTO_SQUELCH_MARGIN_DB,
                                 AUTO_SQUELCH_MIN_DB), AUTO_SQUELCH_MAX_DB)
@@ -1096,6 +1152,24 @@ class UnifiedSDR(gr.top_block):
 # ---------------------------------------------------------------------------
 # FFT energy detector (background thread)
 # ---------------------------------------------------------------------------
+def weather_channel(freqs, frame, center_hz):
+    """Strongest allowed weather channel at least 4 dB above the FFT floor."""
+    best = None
+    minimum = float(np.median(frame)) * 10 ** 0.4
+    for channel in WX_CHANNELS:
+        offset = abs(channel - center_hz)
+        if (offset < 10_000 or offset + 10_000 > SAMPLE_RATE * 0.45
+                or not in_frequency_ranges(channel, FM_RECORD_BANDS)):
+            continue
+        lo, hi = np.searchsorted(freqs, [channel - 8_000, channel + 8_000])
+        if hi <= lo:
+            continue
+        power = float(np.mean(frame[lo:hi]))
+        if power > minimum:
+            best, minimum = channel, power
+    return best
+
+
 class FFTDetector(threading.Thread):
     def __init__(self, tb, status_writer):
         super().__init__(daemon=True)
@@ -1176,10 +1250,6 @@ class FFTDetector(threading.Thread):
         above = power_db > threshold
 
         detections = []
-        if not np.any(above):
-            self.detections = []
-            self._write_detections()
-            return
 
         # Group contiguous bins above threshold
         regions = []
@@ -1204,6 +1274,22 @@ class FFTDetector(threading.Thread):
         input_noise = float(np.median(frame)) / (self.tb.fft_window_power * median_ratio)
         fm_floor = 10 * math.log10(input_noise * self.tb.fm_noise_gain + 1e-30)
         cw_floor = 10 * math.log10(input_noise * self.tb.cw_noise_gain + 1e-30)
+        # An already active fixed carrier must not become its own noise floor.
+        if (AUTO_SQUELCH and FIXED_MONITOR_ENABLED and center_hz == DWELL_CENTER
+                and "floor" not in self.tb.fixed_sq_state):
+            threshold = min(max(fm_floor + AUTO_SQUELCH_MARGIN_DB,
+                                AUTO_SQUELCH_MIN_DB), AUTO_SQUELCH_MAX_DB)
+            self.tb.rf_squelch_fixed.set_threshold(threshold)
+            self.tb.fixed_sq_state.update(floor=fm_floor, thr=threshold)
+
+        # Resolve weather broadcasts on the actual channel raster, not an
+        # individual modulation sideband. Hold one channel until the next
+        # retune to bound storage and transcription work.
+        if abs(center_hz - 162_475_000) < SAMPLE_RATE * 0.45:
+            if not any(slot["freq"] in WX_CHANNELS for slot in self.tb.dyn_fm):
+                channel = weather_channel(freqs, frame, center_hz)
+                if channel is not None:
+                    self.tb._assign_fm_slot(channel, fm_floor)
         for (s, e) in regions:
             peak_idx = s + np.argmax(power_db[s:e])
             peak_freq = freqs[peak_idx]
@@ -1240,6 +1326,8 @@ class FFTDetector(threading.Thread):
             if slot_mode == "ACARS":
                 self.tb._assign_acars_slot(int(round(peak_freq)))
             elif slot_mode == "FM":
+                if 162_390_000 <= peak_freq <= 162_560_000:
+                    continue  # handled on the weather channel raster above
                 # Do not mirror the fixed monitor channel into a dynamic slot.
                 if abs(peak_freq - self.tb.fixed_freq) <= 15000:
                     continue
@@ -1251,6 +1339,11 @@ class FFTDetector(threading.Thread):
         self._write_detections()
 
     def _write_detections(self):
+        # Faster local polling must not multiply writes to the shared volume.
+        now = time.monotonic()
+        if now - getattr(self, "_last_publish", -1) < 1.0:
+            return
+        self._last_publish = now
         out = {
             "source": "unified_sdr",
             "capture_id": CAPTURE_ID,
@@ -1284,7 +1377,7 @@ class ScanScheduler(threading.Thread):
             for center in SCAN_CENTERS:
                 print(f"[SCAN] Retuning to {center/1e6:.1f} MHz", flush=True)
                 self.tb.retune(center)
-                time.sleep(SCAN_SEC)
+                time.sleep(float(SCAN_DURATIONS.get(str(center), SCAN_SEC)))
 
             print(f"[SCAN] Returning to {DWELL_CENTER/1e6:.1f} MHz", flush=True)
             self.tb.retune(DWELL_CENTER)
@@ -1340,10 +1433,13 @@ class AutoSquelch(threading.Thread):
         while True:
             try:
                 with self.tb._tune_lock:
-                    lines = [self._update(
-                        f"{self.tb.fixed_freq/1e6:.4f}", self.tb.probe_fixed,
-                        self.tb.rf_squelch_fixed, self.tb.rec_fixed,
-                        self.tb.fixed_sq_state)]
+                    lines = []
+                    if (FIXED_MONITOR_ENABLED and self.tb.get_center_hz() == DWELL_CENTER
+                            and time.time() >= self.tb.settle_until and self.tb.fixed_sq_state):
+                        lines.append(self._update(
+                            f"{self.tb.fixed_freq/1e6:.4f}", self.tb.probe_fixed,
+                            self.tb.rf_squelch_fixed, self.tb.rec_fixed,
+                            self.tb.fixed_sq_state))
                     for slot in self.tb.dyn_fm + self.tb.dyn_cw:
                         if slot["freq"] is None:
                             continue
@@ -1409,7 +1505,7 @@ class SatWindowMonitor(threading.Thread):
         current: set[int] = set()
         for w in data.get("windows", []):
             freq = int(w.get("freq_hz", 0))
-            if not freq or not self._in_span(freq):
+            if not freq or not self._in_span(freq) or not in_frequency_ranges(freq, FM_RECORD_BANDS):
                 continue
             if w.get("start_epoch", 0) <= now <= w.get("end_epoch", 0):
                 current.add(freq)
@@ -1473,6 +1569,7 @@ def main():
         AUDIO_SPOOL.start()
     print("=" * 60, flush=True)
     print("  Unified SDR Flowgraph", flush=True)
+    print(f"  Scan plan:       {sorted(SCAN_PLAN)}", flush=True)
     print(f"  Capture ID:      {CAPTURE_ID}", flush=True)
     print(f"  Primary center: {DWELL_CENTER/1e6:.3f} MHz", flush=True)
     print(f"  Sample rate:    {SAMPLE_RATE/1e6:.1f} MS/s", flush=True)
