@@ -191,16 +191,56 @@ def test_spool_retries_copy_survives_restart_and_bounds_storage(capture, tmp_pat
     assert spool.reserve(dest, spool.limit) is None
     with monkeypatch.context() as patch:
         patch.setattr(shutil, "copyfile", lambda *_: (_ for _ in ()).throw(OSError("slow mount")))
-        spool.drain_once()
+        spool.drain_once(dest)
     assert local.exists()
     assert not list(Path(dest).glob("*.wav"))
     recovered = capture.AudioSpool(root, [dest], 500000)
-    recovered.drain_once()
+    recovered.drain_once(dest)
     assert not local.exists()
     final = next(Path(dest).glob("*.wav"))
     assert final.with_suffix(".capture.json").exists()
     with wave.open(str(final)) as f:
         assert f.getnframes() == 100
+
+
+def test_blocked_cw_publication_leaves_voice_independent(capture, tmp_path, monkeypatch):
+    cw, voice = (str(tmp_path / "share" / d) for d in ("cw", "voice"))
+    # Use the actual worker targets for one pass, without leaving daemons running.
+    monkeypatch.setattr(capture.AudioSpool, "run", capture.AudioSpool.drain_once)
+    spool = capture.AudioSpool(str(tmp_path / "stage"), [cw, voice], 500000)
+    assert {worker.name for worker in spool.workers} == {"AudioSpool-cw", "AudioSpool-voice"}
+    for dest in (cw, voice):
+        path = Path(spool.paths[dest]) / "test.wav"
+        path.write_bytes(b"fixture")
+        path.with_suffix(".capture.json").write_text("{}")
+    blocked, release, published = (threading.Event() for _ in range(3))
+    deliver = spool.deliver
+
+    def controlled_delivery(local, dest):
+        if dest == cw:
+            blocked.set()
+            assert release.wait(5)
+        else:
+            assert blocked.wait(5)
+        deliver(local, dest)
+        if dest == voice:
+            published.set()
+
+    monkeypatch.setattr(spool, "deliver", controlled_delivery)
+    spool.start()
+    try:
+        assert published.wait(3)
+        assert (Path(voice) / "test.wav").read_bytes() == b"fixture"
+        assert (Path(voice) / "test.capture.json").is_file()
+        assert not (Path(cw) / "test.wav").exists()
+        assert spool.reserve(voice, spool.limit) is None  # CW still counts.
+    finally:
+        release.set()
+        for worker in spool.workers:
+            worker.join(3)
+    assert (Path(cw) / "test.wav").read_bytes() == b"fixture"
+    assert not list((tmp_path / "stage").rglob("*.wav"))
+    assert spool.reserve(voice, spool.limit) == spool.paths[voice]
 
 
 def test_spool_saturation_does_not_block_or_publish_partial_files(capture, tmp_path, monkeypatch):

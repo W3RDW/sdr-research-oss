@@ -81,6 +81,27 @@ def frequency_matches(left_hz: float | None, right_hz: float, tolerance_hz: floa
     return left_hz is not None and abs(left_hz - right_hz) <= tolerance_hz
 
 
+def fm_recording_frequency(
+    peak_hz: float, bands: Iterable[FrequencyRange], stronger: set[int],
+) -> int | None:
+    """Match calling channels only inside the same enabled FM range.
+
+    Peaks arrive strongest first. A peak within 5 kHz of a calling channel
+    selects its nominal center. Only then can weaker sidebands out to the
+    10 kHz filter edge reuse it, leaving adjacent 12.5 kHz channels separate.
+    """
+    peak = int(round(peak_hz))
+    allowed = False
+    for low, high in bands:
+        if low <= peak <= high:
+            allowed = True
+            for channel in (29_600_000, 52_525_000):
+                radius = 10_000 if channel in stronger else 5_000
+                if low <= channel <= high and abs(peak - channel) <= radius:
+                    return channel
+    return peak if allowed else None
+
+
 def classify_peak_for_recording(
     freq_hz: float,
     *,

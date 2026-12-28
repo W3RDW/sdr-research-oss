@@ -12,6 +12,7 @@ from bandplan import (
     DEFAULT_CW_RECORD_BANDS,
     DEFAULT_FM_RECORD_BANDS,
     classify_peak_for_recording,
+    fm_recording_frequency,
     frequency_matches,
     in_frequency_ranges,
     parse_frequency_ranges,
@@ -255,7 +256,7 @@ class SharedStatusWriter(threading.Thread):
                     print(f"[STATUS] Write error: {e}", flush=True)
 
 
-class AudioSpool(threading.Thread):
+class AudioSpool:
     """Stage complete clips locally, then publish metadata before the shared WAV.
 
     The directory survives container restarts within a pod. Never wait for
@@ -264,7 +265,6 @@ class AudioSpool(threading.Thread):
     """
 
     def __init__(self, root, destinations, limit):
-        super().__init__(daemon=True, name="AudioSpool")
         self.limit = limit
         self.lock = threading.Lock()
         self.reserved = 0
@@ -273,6 +273,17 @@ class AudioSpool(threading.Thread):
             os.makedirs(folder, exist_ok=True)
             # No live recorders yet. Never remove a finalized clip.
             remove_stale_parts(folder, f".{CAPTURE_ID}.part", time.time() + 1)
+        # NFS can block a single directory for minutes. Keep one publisher
+        # per destination, with a single shared reservation limit.
+        self.workers = [
+            threading.Thread(target=self.run, args=(dest,), daemon=True,
+                             name=f"AudioSpool-{os.path.basename(dest)}")
+            for dest in self.paths
+        ]
+
+    def start(self):
+        for worker in self.workers:
+            worker.start()
 
     def reserve(self, dest, size):
         with self.lock:
@@ -319,20 +330,20 @@ class AudioSpool(threading.Thread):
         os.unlink(metadata)
         print(f"[SPOOL] Published {final}", flush=True)
 
-    def drain_once(self):
-        for dest, folder in self.paths.items():
-            for name in sorted(os.listdir(folder)):
-                if not name.endswith(".wav"):
-                    continue
-                try:
-                    self.deliver(os.path.join(folder, name), dest)
-                except OSError as exc:
-                    print(f"[SPOOL] Deferred {name}: {type(exc).__name__}", flush=True)
-                    break  # avoid hammering a failing mount
+    def drain_once(self, dest):
+        folder = self.paths[dest]
+        for name in sorted(os.listdir(folder)):
+            if not name.endswith(".wav"):
+                continue
+            try:
+                self.deliver(os.path.join(folder, name), dest)
+            except OSError as exc:
+                print(f"[SPOOL] Deferred {name}: {type(exc).__name__}", flush=True)
+                break  # avoid hammering a failing mount
 
-    def run(self):
+    def run(self, dest):
         while True:
-            self.drain_once()
+            self.drain_once(dest)
             time.sleep(2)
 
 
@@ -1293,6 +1304,7 @@ class FFTDetector(threading.Thread):
                 channel = weather_channel(freqs, frame, center_hz)
                 if channel is not None:
                     self.tb._assign_fm_slot(channel, fm_floor)
+        fm_channels = set()
         for (s, e) in regions:
             peak_idx = s + np.argmax(power_db[s:e])
             peak_freq = freqs[peak_idx]
@@ -1331,10 +1343,15 @@ class FFTDetector(threading.Thread):
             elif slot_mode == "FM":
                 if 162_390_000 <= peak_freq <= 162_560_000:
                     continue  # handled on the weather channel raster above
-                # Do not mirror the fixed monitor channel into a dynamic slot.
-                if abs(peak_freq - self.tb.fixed_freq) <= 15000:
+                # Keep the observed peak in detections. Tune the recorder to
+                # the calling channel so both sidebands use a single slot.
+                channel = fm_recording_frequency(peak_freq, FM_RECORD_BANDS, fm_channels)
+                if channel is None or channel in fm_channels or self._is_blocklisted(channel):
                     continue
-                self.tb._assign_fm_slot(int(round(peak_freq)), fm_floor)
+                if abs(channel - self.tb.fixed_freq) <= 15000:
+                    continue
+                fm_channels.add(channel)
+                self.tb._assign_fm_slot(channel, fm_floor)
             elif slot_mode == "CW":
                 self.tb._assign_cw_slot(int(round(peak_freq)), cw_floor)
 
@@ -1611,7 +1628,7 @@ def main():
 
     workers = [fft_det, scanner, status_writer]
     if AUDIO_SPOOL:
-        workers.append(AUDIO_SPOOL)
+        workers.extend(AUDIO_SPOOL.workers)
     rf_mon = RFPowerMonitor(tb, workers, status_writer)
     rf_mon.start()
 
