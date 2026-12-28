@@ -35,6 +35,8 @@ See the [watchdog](../watchdog/README.md) for restart limits. Use synthetic sign
 
 Staged receivers clean up incomplete local files on startup. They skip shared archive listings, because an NFS directory read can delay the rename that publishes a completed clip. A retry copies over its own destination part. Losing the pod before delivery can leave an incomplete remote part, which is ignored by the decoder and indexer.
 
+Each audio destination has a separate publisher. A blocked CW write leaves the voice publisher free to deliver to its own directory. The publishers share one staging limit. A full staging area or a stall affecting the entire mount can still interrupt delivery.
+
 The CW worker reads the audio directory incrementally and checks matching text files individually. Unseen clips from the past hour take priority as their directory entries arrive. Each pass also checks up to 64 older or previously completed clips for late delivery or manual retries. Progress during a scan means directory entries are arriving. Check published clips, completed decodes and indexed results separately.
 
 The API keeps at most one CW directory read in progress. When it takes longer than half a second, the indexer picks up the result on a later pass. The next scan overlaps the start of the read to catch clips published during the delay. The metric `sdr_indexer_cw_listing_started_timestamp_seconds` shows the start time of an outstanding read and returns to zero when it finishes.
@@ -44,6 +46,8 @@ Each cycle also checks the text files of up to 64 recent pending voice recording
 ## Scanned FM and public weather audio
 
 A receiver can load a `scan-plan.json` beside `unified_sdr.py` at process start. Each key is a capture ID. The selected fields override the corresponding environment settings. Use integer Hz for centers and ranges, and seconds for dwell overrides. Check the local queue, restart the receiver container in the same pod, then verify its startup settings and fresh recordings before moving to the next receiver.
+
+For enabled 10 m and 6 m FM calling channels, the recorder centers peaks within 5 kHz of 29.600 or 52.525 MHz. Weaker peaks in the same FFT frame within the 10 kHz filter passband share that slot. Detections keep the original peak frequencies. The peak and channel center must fall in the same enabled FM range.
 
 This example assumes a 2.4 MS/s tuner capable of receiving both centers. Use a primary center and fixed monitor appropriate for your local amateur band.
 
