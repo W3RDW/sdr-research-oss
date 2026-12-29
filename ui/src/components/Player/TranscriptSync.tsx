@@ -15,7 +15,7 @@ interface WordSegment {
 function TranscriptSync({ transcript, currentTime, duration }: TranscriptSyncProps) {
   // Estimate word timings based on character position
   const segments = useMemo((): WordSegment[] => {
-    if (!transcript || duration === 0) return [];
+    if (!transcript || !Number.isFinite(duration) || duration <= 0) return [];
 
     const words = transcript.split(/\s+/).filter((w) => w.length > 0);
     const totalChars = transcript.length;
@@ -38,8 +38,12 @@ function TranscriptSync({ transcript, currentTime, duration }: TranscriptSyncPro
     return <div className="text-gray-500 italic">No transcript available</div>;
   }
 
+  if (!segments.length) {
+    return <div className="whitespace-pre-wrap break-words leading-relaxed text-gray-200">{transcript}</div>;
+  }
+
   return (
-    <div className="leading-relaxed">
+    <div className="leading-relaxed break-words">
       {segments.map((segment, index) => {
         const isActive =
           currentTime >= segment.start && currentTime < segment.end;
@@ -53,7 +57,7 @@ function TranscriptSync({ transcript, currentTime, duration }: TranscriptSyncPro
                 ? "bg-green-600 text-white px-1 rounded"
                 : isPast
                 ? "text-gray-300"
-                : "text-gray-500"
+                : "text-gray-200"
             }`}
           >
             {segment.word}{" "}

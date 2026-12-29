@@ -269,14 +269,14 @@ function ComparePanel({
       {/* Transcript excerpt */}
       <div className="bg-gray-900 rounded-lg p-3">
         <h4 className="text-xs font-medium text-gray-400 mb-1">Transcript</h4>
-        {recording.transcript ? (
+        {recording.transcript_status === "yes" && recording.transcript ? (
           <p className="text-sm text-gray-300 leading-relaxed line-clamp-6">
             {recording.transcript}
           </p>
         ) : recording.transcript_status === "pending" ? (
           <p className="text-sm text-yellow-500 italic">Pending transcription...</p>
         ) : (
-          <p className="text-sm text-gray-500 italic">No transcript available</p>
+          <p className="text-sm text-gray-400 italic">{recording.transcript_reason ?? "No transcript available"}</p>
         )}
         {recording.transcript && currentTime > 0 && (
           <div className="text-xs text-gray-500 mt-1">

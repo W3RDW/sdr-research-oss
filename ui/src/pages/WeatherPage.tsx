@@ -595,7 +595,7 @@ function WeatherRadioPanel() {
     queryKey: ["weather-radio", mode],
     queryFn: ({ signal }: { signal: AbortSignal }) => browseFiles({
       mode, frequency_min: 162400000, frequency_max: 162550000,
-      limit: 3, has_transcript: mode === "eas" ? true : undefined,
+      limit: 3, include_preview: true, include_total: false, has_transcript: mode === "eas" ? true : undefined,
     }, signal),
     refetchInterval: 60_000,
   });
@@ -613,7 +613,7 @@ function WeatherRadioPanel() {
             <Link key={clip.id} to={`/player/${clip.id}`}
               className="block border-t border-gray-700 py-2 text-xs hover:text-green-300">
               <span className="text-green-400">Play · {clip.frequency_label}</span>
-              <div>{formatDateTime(clip.timestamp)} · {clip.has_transcript ? "Transcript ready"
+              <div>{formatDateTime(clip.timestamp)} · {clip.has_transcript ? (clip.transcript_preview ?? "Read transcript")
                 : clip.transcript_status === "pending" ? "Transcription pending" : "Audio only"}</div>
             </Link>
           ))}

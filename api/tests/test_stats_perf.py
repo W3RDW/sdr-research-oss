@@ -60,9 +60,12 @@ def test_stats_query_budget_and_histograms(db_and_queries):
     })
 
     result = stats.get_stats(Response(), db)
-    assert len(statements) == 5
+    assert len(statements) == 4
     assert result["total_recordings"] == 6
     assert result["by_mode"] == {"voice": 3, "cw": 3}
+    assert {r["label"]: r["count"] for r in result["top_frequencies"] if r["label"]} == {"A": 1, "B": 1}
+    assert result["top_frequencies"][0]["frequency_hz"] == 146600000
+    assert result["top_frequencies"][0]["count"] == 3
     assert result["total_duration_seconds"] == 9.5
     assert result["with_transcript"] == 2
     assert result["without_transcript"] == 4
@@ -75,7 +78,7 @@ def test_stats_query_budget_and_histograms(db_and_queries):
     ]
     assert [row["count"] for row in result["by_hour"]] == [0] * 5 + [3, 1] + [0] * 17
     assert stats.get_stats(Response(), db) == result
-    assert len(statements) == 5
+    assert len(statements) == 4
 
     statements.clear()
     detail = stats._compute_frequency_stats(146600000, 100, db)

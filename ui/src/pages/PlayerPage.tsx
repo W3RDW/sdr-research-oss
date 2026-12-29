@@ -96,6 +96,8 @@ function PlayerPage() {
     setRetranscribeMsg(null);
     try {
       await retranscribeRecording(Number(id));
+      queryClient.invalidateQueries({ queryKey: ["files"] });
+      queryClient.invalidateQueries({ queryKey: ["recent-recordings"] });
       setRetranscribeMsg("Queued for another transcription attempt.");
       setTimeout(() => {
         setRetranscribeMsg(null);
@@ -116,6 +118,8 @@ function PlayerPage() {
     setReclassifyMsg(null);
     try {
       await reclassifyRecordingMode(Number(id), newMode);
+      queryClient.invalidateQueries({ queryKey: ["files"] });
+      queryClient.invalidateQueries({ queryKey: ["recent-recordings"] });
       setReclassifyMsg(`Reclassified as ${label} — re-queued for decoding.`);
       setTimeout(() => {
         setReclassifyMsg(null);
@@ -133,6 +137,8 @@ function PlayerPage() {
     setTranscriptSaving(true);
     try {
       await updateTranscript(Number(id), editedTranscript);
+      queryClient.invalidateQueries({ queryKey: ["files"] });
+      queryClient.invalidateQueries({ queryKey: ["recent-recordings"] });
       queryClient.invalidateQueries({ queryKey: ["file", id] });
       setEditingTranscript(false);
     } catch {
@@ -180,7 +186,7 @@ function PlayerPage() {
   const { data: similar } = useQuery({
     queryKey: ["file-similar", id],
     queryFn: () => getSimilarRecordings(Number(id)),
-    enabled: !!id && !!(recording?.transcript),
+    enabled: !!id && recording?.transcript_status === "yes",
     staleTime: 5 * 60 * 1000,
   });
 
@@ -195,7 +201,7 @@ function PlayerPage() {
     return <div className="text-center py-8">Loading...</div>;
   }
 
-  if (error || !recording) {
+  if (!recording) {
     return (
       <div className="text-red-400">
         Failed to load recording: {String(error)}
@@ -436,6 +442,7 @@ function PlayerPage() {
       </div>}
 
       {/* Transcript */}
+      {error && <p role="status" className="text-amber-300 mb-2">Refresh failed. Showing the last available recording details.</p>}
       <div className="bg-gray-800 rounded-lg p-4">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-lg font-medium">Transcript</h2>
@@ -485,8 +492,8 @@ function PlayerPage() {
           </div>
         ) : recording.transcript_status === "pending" ? (
           <div className="text-yellow-500 italic">Pending transcription…</div>
-        ) : recording.transcript_status === "no" || !recording.transcript_status ? (
-          <div className="text-gray-500 italic">No transcript available</div>
+        ) : recording.transcript_status === "no" || !recording.transcript?.trim() ? (
+          <div className="text-gray-400 italic">{recording.transcript_reason ?? "No transcript available"}</div>
         ) : highlightQuery && recording.transcript ? (
           <HighlightedTranscript text={recording.transcript} query={highlightQuery} />
         ) : (

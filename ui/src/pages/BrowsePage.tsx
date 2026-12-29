@@ -12,7 +12,7 @@ import {
   SearchResult,
   BrowseParams,
 } from "../api/client";
-import { formatDateTime } from "../utils/time";
+import { formatDateTime, TZ } from "../utils/time";
 import { CallsignLink } from "../components/CallsignLink";
 import { TagLink } from "../components/TagLink";
 import {
@@ -66,6 +66,7 @@ interface FilterPreset {
   durationMinInput: string;
   durationMaxInput: string;
   transcriptFilter: "" | "yes" | "no" | "pending";
+  audioOnly?: boolean;
   dateFrom: string;
   dateTo: string;
 }
@@ -101,6 +102,8 @@ function BrowsePage() {
   const [searchQuery, setSearchQuery] = useState(searchParams.get("q") ?? "");
   const [submittedSearch, setSubmittedSearch] = useState(searchParams.get("q") ?? "");
   const [mode, setMode] = useState<string>("");
+  const [audioOnly, setAudioOnly] = useState(searchParams.get("audio") === "1");
+  const initialDay = searchParams.get("day")?.match(/^\d{4}-\d{2}-\d{2}$/)?.[0] ?? "";
   const [repeaterQuery, setRepeaterQuery] = useState(searchParams.get("repeater") ?? "");
   const [frequencyMinInput, setFrequencyMinInput] = useState("");
   const [frequencyMaxInput, setFrequencyMaxInput] = useState("");
@@ -109,9 +112,9 @@ function BrowsePage() {
   const [tagQuery, setTagQuery] = useState("");
   const [durationMinInput, setDurationMinInput] = useState("");
   const [durationMaxInput, setDurationMaxInput] = useState("");
-  const [transcriptFilter, setTranscriptFilter] = useState<"" | "yes" | "no" | "pending">("");
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
+  const [transcriptFilter, setTranscriptFilter] = useState<"" | "yes" | "no" | "pending">(searchParams.get("pending") === "1" ? "pending" : "");
+  const [dateFrom, setDateFrom] = useState(initialDay);
+  const [dateTo, setDateTo] = useState(initialDay);
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [deleting, setDeleting] = useState(false);
@@ -127,9 +130,10 @@ function BrowsePage() {
   const [showPresets, setShowPresets] = useState(false);
   const queryClient = useQueryClient();
 
+  const [suggestTags, setSuggestTags] = useState(false);
   const { data: tagList } = useQuery({
     queryKey: ["tags-list"],
-    enabled: viewMode === "browse",
+    enabled: viewMode === "browse" && suggestTags,
     queryFn: listTags,
     staleTime: 120_000,
   });
@@ -137,24 +141,13 @@ function BrowsePage() {
   const handleExportCsv = async () => {
     setExporting(true);
     try {
-      const params: BrowseParams = {
-        mode: mode || undefined,
-        frequency_min: frequencyMin,
-        frequency_max: frequencyMax,
-        q: transcriptSearch,
-        callsign,
-        tag,
-        duration_min: durationMin,
-        duration_max: durationMax,
-        has_transcript: hasTranscript,
-        transcript_pending: transcriptPending,
-        date_from: dateFrom || undefined,
-        date_to: dateTo || undefined,
-        page: 1,
-        limit: 5000,
-      };
-      const result = await browseFiles(params);
-      const rows = result.items;
+      const params: BrowseParams = { ...browseFilters, page: 1, limit: 500 };
+      const rows: Recording[] = [];
+      for (let i = 1; i <= 10; i++) {
+        const result = await browseFiles({ ...params, page: i, include_total: false });
+        rows.push(...result.items);
+        if (!result.has_more) break;
+      }
 
       const header = [
         "id", "mode", "frequency_hz", "frequency_label",
@@ -236,6 +229,7 @@ function BrowsePage() {
     durationMinInput,
     durationMaxInput,
     transcriptFilter,
+    audioOnly,
     dateFrom,
     dateTo,
   });
@@ -251,6 +245,7 @@ function BrowsePage() {
     setDurationMinInput(preset.durationMinInput);
     setDurationMaxInput(preset.durationMaxInput);
     setTranscriptFilter(preset.transcriptFilter);
+    setAudioOnly(!!preset.audioOnly);
     setDateFrom(preset.dateFrom);
     setDateTo(preset.dateTo);
     setPage(1);
@@ -274,6 +269,8 @@ function BrowsePage() {
   };
 
   const browseFilters = {
+    audio_only: audioOnly || undefined,
+    date_tz: dateFrom || dateTo ? TZ : undefined,
     mode: mode || undefined,
     frequency_min: frequencyMin,
     frequency_max: frequencyMax,
@@ -288,8 +285,10 @@ function BrowsePage() {
     date_from: dateFrom || undefined,
     date_to: dateTo || undefined,
   };
-  const browseParams: BrowseParams = {
+  const browseParams = {
     ...browseFilters,
+    include_preview: true,
+    include_total: hasActiveFilters,
     page,
     limit: 50,
   };
@@ -339,6 +338,7 @@ function BrowsePage() {
         return next;
       });
       queryClient.invalidateQueries({ queryKey: ["files"] });
+      queryClient.invalidateQueries({ queryKey: ["recent-recordings"] });
       setActionMessage("Deleted 1 recording.");
     } finally {
       setDeleting(false);
@@ -355,6 +355,7 @@ function BrowsePage() {
       await bulkDeleteFiles(Array.from(selected));
       setSelected(new Set());
       queryClient.invalidateQueries({ queryKey: ["files"] });
+      queryClient.invalidateQueries({ queryKey: ["recent-recordings"] });
       setActionMessage(`Deleted ${selected.size} selected recordings.`);
     } finally {
       setDeleting(false);
@@ -374,6 +375,7 @@ function BrowsePage() {
       setSelected(new Set());
       setPage(1);
       queryClient.invalidateQueries({ queryKey: ["files"] });
+      queryClient.invalidateQueries({ queryKey: ["recent-recordings"] });
       setActionMessage(`Deleted ${result.deleted} filtered recordings.`);
     } catch {
       setActionMessage("Could not confirm deletion. Refresh and check the matching recordings.");
@@ -533,18 +535,15 @@ function BrowsePage() {
           {formatDuration(recording.duration_seconds)}
         </td>
         <td className="px-4 py-3 text-sm">
-          {(() => {
-            const s =
-              recording.transcript_status ??
-              (recording.has_transcript ? "yes" : "no");
-            return s === "yes" ? (
-              <span className="text-green-400">Yes</span>
-            ) : s === "pending" ? (
+          <Link to={`/player/${recording.id}`} className="block min-w-36 max-w-xs hover:underline">
+            {recording.has_transcript ? (
+              <span className="line-clamp-3 break-words text-green-300">{recording.transcript_preview ?? "Read transcript"}</span>
+            ) : recording.transcript_status === "pending" ? (
               <span className="text-yellow-400">Pending</span>
             ) : (
-              <span className="text-gray-500">No</span>
-            );
-          })()}
+              <span className="text-gray-400">{recording.transcript_reason ?? "No transcript"}</span>
+            )}
+          </Link>
         </td>
         <td className="px-4 py-3 text-sm text-gray-300">
           {recording.tags && recording.tags.length > 0 ? (
@@ -846,7 +845,7 @@ function BrowsePage() {
         ].map((tab) => (
           <button
             key={tab.value}
-            onClick={() => { setMode(tab.value); setPage(1); }}
+            onClick={() => { setMode(tab.value); setAudioOnly(false); setPage(1); }}
             className={`px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${
               mode === tab.value
                 ? "bg-gray-600 text-white"
@@ -919,6 +918,7 @@ function BrowsePage() {
             <input
               type="text"
               list="tag-suggestions"
+              onFocus={() => setSuggestTags(true)}
               value={tagQuery}
               onChange={(e) => {
                 setTagQuery(e.target.value.toLowerCase());
@@ -1012,7 +1012,7 @@ function BrowsePage() {
             My callsign
           </button>
           <div>
-            <label className="block text-xs text-gray-400 mb-1">Date From</label>
+            <label className="block text-xs text-gray-400 mb-1">Date From ({TZ})</label>
             <input
               type="date"
               value={dateFrom}
@@ -1029,8 +1029,14 @@ function BrowsePage() {
               className="bg-gray-900 border border-gray-600 rounded px-3 py-2 text-sm"
             />
           </div>
+          <label className="flex items-center gap-2 py-2 text-sm">
+            <input type="checkbox" checked={audioOnly}
+              onChange={(e) => { setAudioOnly(e.target.checked); setMode(""); setPage(1); }} />
+            Voice and CW audio only
+          </label>
           <button
             onClick={() => {
+              setAudioOnly(false);
               setMode("");
               setFrequencyMinInput("");
               setFrequencyMaxInput("");
@@ -1183,7 +1189,7 @@ function BrowsePage() {
       {isLoading && <div role="status" className="text-center py-8">Loading...</div>}
       {data && (
         <>
-          <div className="bg-gray-800 rounded-lg overflow-hidden sticky-table">
+          <div className="bg-gray-800 rounded-lg overflow-x-auto sticky-table">
             <table className="w-full">
               <thead className="bg-gray-700">
                 <tr>
@@ -1245,11 +1251,14 @@ function BrowsePage() {
             </table>
           </div>
 
-          {!isPlaceholderData && data.total > data.limit && (
+          {!isPlaceholderData && !error && data.items.length === 0 && (
+            <p className="py-6 text-center text-gray-400">No recordings match these filters.</p>
+          )}
+          {!isPlaceholderData && (page > 1 || data.has_more) && (
             <div className="flex items-center justify-between mt-4 pagination">
               <div className="text-sm text-gray-400">
                 Showing {(page - 1) * data.limit + 1} -{" "}
-                {Math.min(page * data.limit, data.total)} of {data.total}
+                {(page - 1) * data.limit + data.items.length}{data.total != null && ` of ${data.total}`}
               </div>
               <div className="flex gap-2">
                 <button
@@ -1261,7 +1270,7 @@ function BrowsePage() {
                 </button>
                 <button
                   onClick={() => setPage((p) => p + 1)}
-                  disabled={page * data.limit >= data.total}
+                  disabled={!data.has_more}
                   className="px-3 py-1 bg-gray-700 rounded disabled:opacity-50"
                 >
                   Next

@@ -129,7 +129,7 @@ def _maybe_partition_recordings():
                 waveform_cached VARCHAR(512),
                 spectrogram_cached VARCHAR(512),
                 notes           TEXT,
-                dtmf_tones      VARCHAR(255),
+                dtmf_tones      TEXT,
                 signal_db       DOUBLE PRECISION,
                 source_sdr      VARCHAR(30),
                 created_at      TIMESTAMP DEFAULT NOW(),
@@ -386,12 +386,28 @@ def detect_dtmf_tones(audio_path: str) -> str | None:
 
 
 def ensure_recordings_schema(db):
+    """Run once in the startup migration transaction, never while indexing.
+
+    Even an IF NOT EXISTS ALTER requests an exclusive table lock. A queued
+    ALTER behind an archive reader blocks all subsequent recording reads.
+    """
     db.execute(text("ALTER TABLE recordings ADD COLUMN IF NOT EXISTS ai_tags JSONB"))
     db.execute(text("ALTER TABLE recordings ADD COLUMN IF NOT EXISTS repeater_id INTEGER"))
     db.execute(text("ALTER TABLE recordings ADD COLUMN IF NOT EXISTS frequency_label TEXT"))
     db.execute(text("ALTER TABLE recordings ADD COLUMN IF NOT EXISTS notes TEXT"))
     db.execute(text("ALTER TABLE recordings ADD COLUMN IF NOT EXISTS dtmf_tones TEXT"))
-    db.execute(text("ALTER TABLE recordings ALTER COLUMN dtmf_tones TYPE TEXT"))
+    db.execute(text("""
+        DO $$
+        BEGIN
+          IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'recordings'
+              AND column_name = 'dtmf_tones' AND data_type = 'character varying'
+          ) THEN
+            ALTER TABLE recordings ALTER COLUMN dtmf_tones TYPE TEXT;
+          END IF;
+        END $$;
+    """))
     db.execute(text("""
         CREATE TABLE IF NOT EXISTS alert_rules (
             id SERIAL PRIMARY KEY,
@@ -417,7 +433,6 @@ def ensure_recordings_schema(db):
     db.execute(text("CREATE INDEX IF NOT EXISTS ix_recordings_created_at ON recordings (created_at)"))
     db.execute(text("CREATE INDEX IF NOT EXISTS ix_recordings_timestamp_desc ON recordings (timestamp DESC)"))
     db.execute(text("CREATE INDEX IF NOT EXISTS ix_recordings_freq_label_comp ON recordings (frequency_hz, frequency_label)"))
-    db.commit()
 
 
 def safe_unlink(path: str | None):
@@ -441,7 +456,6 @@ def prune_missing_recordings():
     scan_batch_size = 4000
     last_seen_id = _prune_cursor_id
     try:
-        ensure_recordings_schema(db)
         # Scan only a bounded id window each cycle to keep memory predictable.
         rows = (
             db.query(Recording.id, Recording.audio_path, Recording.text_path, Recording.transcript)
@@ -980,7 +994,6 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
         now_ts, all_names = listing
     db = SessionLocal()
     try:
-        ensure_recordings_schema(db)
         scan_key = f"{mode}:{audio_path.name}"
         previous_scan = _last_index_scan_ts.get(scan_key, 0.0)
         if previous_scan <= 0:
@@ -1234,7 +1247,6 @@ def index_aprs_directory(text_dir: str):
     global _last_aprs_scan_ts
     db = SessionLocal()
     try:
-        ensure_recordings_schema(db)
         text_path = Path(text_dir)
         if not text_path.exists():
             return
@@ -1335,7 +1347,6 @@ def _index_text_only_directory(mode: str, text_dir: str, last_ts_ref: list, fail
     """
     db = SessionLocal()
     try:
-        ensure_recordings_schema(db)
         text_path = Path(text_dir)
         if not text_path.exists():
             return
@@ -1541,7 +1552,6 @@ def index_hfdl_directory(text_dir: str):
     """Index HFDL frames from dumphfdl JSON files (one JSON file per decoded frame)."""
     db = SessionLocal()
     try:
-        ensure_recordings_schema(db)
         text_path = Path(text_dir)
         if not text_path.exists():
             return
@@ -1625,7 +1635,6 @@ def index_sstv_directory(image_dir: str):
     Image path is stored in audio_path; no audio involved."""
     db = SessionLocal()
     try:
-        ensure_recordings_schema(db)
         image_path = Path(image_dir)
         if not image_path.exists():
             return
@@ -1814,38 +1823,32 @@ def index_ft8_directory(text_dir: str):
 
 
 def _refresh_db_gauges():
-    """Query DB and update Prometheus gauge metrics. Called once per cycle."""
+    """Refresh archive gauges separately from live recording progress."""
     from sqlalchemy import func as _func
     from ..models import Repeater
     _db = SessionLocal()
     try:
-        for _mode, _cnt in _db.query(Recording.mode, _func.count(Recording.id)).group_by(Recording.mode).all():
-            if _mode:
-                recordings_total.labels(mode=_mode).set(_cnt)
-        recordings_with_transcript.set(
-            _db.query(_func.count(Recording.id)).filter(has_transcript_sql(Recording.transcript)).scalar() or 0
-        )
-        recordings_with_ai_tags.set(
-            _db.query(_func.count(Recording.id)).filter(Recording.ai_tags.isnot(None)).scalar() or 0
-        )
-        recordings_with_repeater.set(
-            _db.query(_func.count(Recording.id)).filter(Recording.repeater_id.isnot(None)).scalar() or 0
-        )
-        recordings_pending_transcript.set(
-            _db.query(_func.count(Recording.id)).filter(
-                Recording.mode.in_(["voice", "cw"]), Recording.transcript.is_(None)
-            ).scalar() or 0
-        )
-        recordings_pending_ai_tags.set(
-            _db.query(_func.count(Recording.id)).filter(
-                Recording.ai_tags.is_(None), has_transcript_sql(Recording.transcript)
-            ).scalar() or 0
-        )
-        recordings_pending_freq_label.set(
-            _db.query(_func.count(Recording.id)).filter(
-                Recording.frequency_hz.isnot(None), Recording.frequency_label.is_(None)
-            ).scalar() or 0
-        )
+        present = has_transcript_sql(Recording.transcript)
+        rows = _db.query(
+            Recording.mode,
+            _func.count().label("total"),
+            _func.count().filter(present).label("transcribed"),
+            _func.count(Recording.ai_tags).label("tagged"),
+            _func.count(Recording.repeater_id).label("matched"),
+            _func.count().filter(Recording.transcript.is_(None)).label("pending"),
+            _func.count().filter(Recording.ai_tags.is_(None), present).label("untagged"),
+            _func.count().filter(Recording.frequency_hz.isnot(None),
+                                 Recording.frequency_label.is_(None)).label("unlabeled"),
+        ).group_by(Recording.mode).all()
+        for row in rows:
+            if row.mode:
+                recordings_total.labels(mode=row.mode).set(row.total)
+        recordings_with_transcript.set(sum(r.transcribed for r in rows))
+        recordings_with_ai_tags.set(sum(r.tagged for r in rows))
+        recordings_with_repeater.set(sum(r.matched for r in rows))
+        recordings_pending_transcript.set(sum(r.pending for r in rows if r.mode in ("voice", "cw")))
+        recordings_pending_ai_tags.set(sum(r.untagged for r in rows))
+        recordings_pending_freq_label.set(sum(r.unlabeled for r in rows))
         repeater_count.set(_db.query(_func.count(Repeater.id)).scalar() or 0)
         _last_synced = _db.query(_func.max(Repeater.last_synced)).scalar()
         if _last_synced:
@@ -2367,6 +2370,8 @@ async def run_indexer():
         print(f"[APRS-IS] Failed to start: {_aprs_is_err}")
 
     cw_listing = _CWListing(os.path.join(settings.audio_base_path, "cw"))
+    gauges_task = None
+    next_gauges = 0.0
     while True:
         _cycle_start = _time.time()
         # Refresh heartbeat at cycle start so a slow-but-healthy cycle
@@ -2496,7 +2501,11 @@ async def run_indexer():
                     _sweep_pending_transcripts, ollama_budget, hamdb_budget
                 )
 
-            await asyncio.to_thread(_refresh_db_gauges)
+            # Archive totals can take longer than a capture cycle. Keep at
+            # most one refresh running and never make new clips wait for it.
+            if _time.monotonic() >= next_gauges and (gauges_task is None or gauges_task.done()):
+                gauges_task = asyncio.create_task(asyncio.to_thread(_refresh_db_gauges))
+                next_gauges = _time.monotonic() + 300
 
         except Exception as e:
             print(f"Indexer cycle error: {e}")
