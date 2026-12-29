@@ -112,7 +112,9 @@ function BrowsePage() {
   const [tagQuery, setTagQuery] = useState("");
   const [durationMinInput, setDurationMinInput] = useState("");
   const [durationMaxInput, setDurationMaxInput] = useState("");
-  const [transcriptFilter, setTranscriptFilter] = useState<"" | "yes" | "no" | "pending">(searchParams.get("pending") === "1" ? "pending" : "");
+  const [transcriptFilter, setTranscriptFilter] = useState<"" | "yes" | "no" | "pending">(
+    searchParams.get("pending") === "1" ? "pending" : searchParams.get("text") === "1" ? "yes" : "",
+  );
   const [dateFrom, setDateFrom] = useState(initialDay);
   const [dateTo, setDateTo] = useState(initialDay);
   const [page, setPage] = useState(1);

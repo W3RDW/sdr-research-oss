@@ -3,7 +3,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   getFile,
   getStreamUrl,
-  getWaveform,
   updateRecordingTags,
   retagRecording,
   retranscribeRecording,
@@ -188,13 +187,6 @@ function PlayerPage() {
     queryFn: () => getSimilarRecordings(Number(id)),
     enabled: !!id && recording?.transcript_status === "yes",
     staleTime: 5 * 60 * 1000,
-  });
-
-  const { data: waveformData } = useQuery({
-    queryKey: ["waveform", id],
-    queryFn: () => getWaveform(Number(id)),
-    enabled: !!id && !!recording?.has_audio,
-    staleTime: 10 * 60 * 1000,
   });
 
   if (isLoading) {
@@ -433,10 +425,8 @@ function PlayerPage() {
 
         <AudioPlayer
           src={getStreamUrl(recording.id)}
-          recordingId={recording.id}
+          cw={recording.mode === "cw"}
           onTimeUpdate={setCurrentTime}
-          peaks={waveformData?.peaks}
-          audioDuration={waveformData?.duration}
           showSpectrogram={showSpectrogram}
         />
       </div>}

@@ -4,6 +4,7 @@ import { after, test } from "node:test";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { createElement as h } from "react";
 import { renderToString } from "react-dom/server";
+import { Routes, Route } from "react-router-dom";
 import { StaticRouter } from "react-router-dom/server.js";
 import { createServer } from "vite";
 
@@ -108,6 +109,7 @@ test("the dashboard reads recent audio without loading the archive or waiting fo
   assert.match(view, /No speech detected/);
   assert.match(view, /href="\/player\/7"/);
   assert.match(view, /href="\/browse\?audio=1&amp;day=2026-12-29"/);
+  assert.match(view, /href="\/browse\?audio=1&amp;day=2026-12-29&amp;text=1"/);
 });
 
 test("a failed dashboard query is not an empty day and a failed refresh retains clips", () => {
@@ -155,4 +157,108 @@ test("transcript is readable before playback even when the duration is missing o
   const timed = renderToString(h(TranscriptSync, { transcript: "Synthetic test", duration: 4, currentTime: 1 }));
   assert.match(timed, /bg-green-600/);
   assert.match(timed, /Synthetic/);
+});
+
+test("today’s transcripts selects audio with readable text in the station day", () => {
+  const client = render(Browse, "/browse?audio=1&day=2026-12-29&text=1");
+  const params = client.getQueryCache().find({ queryKey: ["files"], exact: false }).queryKey[1];
+  assert.equal(params.date_from, "2026-12-29");
+  assert.equal(params.date_to, params.date_from);
+  assert.equal(params.date_tz, TZ);
+  assert.ok(params.has_transcript && params.audio_only && params.include_preview);
+  assert.equal(params.transcript_pending, undefined);
+});
+
+test("player and compare do not request separate waveform reads", async () => {
+  const { default: Player } = await vite.ssrLoadModule("/src/pages/PlayerPage.tsx");
+  const { default: Compare } = await vite.ssrLoadModule("/src/pages/ComparePage.tsx");
+  const client = new QueryClient();
+  client.setQueryData(["file", "7"], { ...clip, transcript: "Synthetic text" });
+  client.setQueryData(["file", "8"], { ...clip, id: 8, has_audio: false });
+  const player = renderToString(h(StaticRouter, { location: "/player/7" },
+    h(QueryClientProvider, { client }, h(Routes, null,
+      h(Route, { path: "/player/:id", element: h(Player) })))));
+  assert.match(player, /Loading audio/);
+  assert.match(player, /Synthetic text/);
+  const compare = markup(Compare, client, "/compare?left=7&right=8");
+  assert.match(compare, /No audio attached/);
+  assert.equal(compare.match(/Loading audio/g)?.length, 1);
+  assert.deepEqual(client.getQueryCache().findAll({ queryKey: ["waveform"] }), []);
+  const refetch = client.getQueryCache().find({ queryKey: ["file", "7"] }).options.refetchInterval;
+  assert.equal(refetch({ state: { data: { transcript_status: "pending" } } }), 15000);
+  assert.equal(refetch({ state: { data: { transcript_status: "no" } } }), false);
+});
+
+const { fetchPlayback } = await vite.ssrLoadModule("/src/components/Player/playback.ts");
+
+function envelope() {
+  const wav = Buffer.alloc(44 + 8000 * 2);
+  wav.write("RIFF");
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(16000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(wav.length - 44, 40);
+  for (let i = 0; i < 8000; i++) {
+    wav.writeInt16LE(i < 4000 ? 30 : i < 6000 ? 0 : 15, 44 + 2 * i);
+  }
+  return wav;
+}
+
+test("a single request provides an unchanged original and a level-preserving CW tone", async (t) => {
+  const wav = envelope();
+  const { signal } = new AbortController();
+  const request = t.mock.method(globalThis, "fetch", async (_, init) => {
+    assert.equal(init.signal, signal);
+    return new Response(wav, { headers: { "Content-Type": "audio/wav" } });
+  });
+  const { original, tone } = await fetchPlayback("/clip", true, signal);
+  assert.equal(request.mock.callCount(), 1);
+  assert.deepEqual(Buffer.from(await original.arrayBuffer()), wav);
+  const rendered = Buffer.from(await tone.arrayBuffer());
+  assert.equal(rendered.length, wav.length);
+  assert.deepEqual(rendered.subarray(0, 44), wav.subarray(0, 44));
+  const pcm = Array.from({ length: 8000 }, (_, i) => rendered.readInt16LE(44 + i * 2));
+  const first = pcm.slice(0, 4000);
+  assert.equal(first.filter((v, i) => v > 0 && first[i - 1] <= 0).length, 350);
+  assert.equal(Math.max(...first), 8192);
+  assert.ok(pcm.slice(4000, 6000).every(v => v === 0));
+  assert.equal(Math.max(...pcm.slice(6000)), 4096);
+});
+
+test("voice, signed audio, silence and unsupported WAVs never get a generated tone", async (t) => {
+  const signed = envelope();
+  signed.writeInt16LE(-1, signed.length - 2);
+  const stereo = envelope();
+  stereo.writeUInt16LE(2, 22);
+  const silent = envelope().fill(0, 44);
+  const rate = envelope();
+  rate.writeUInt32LE(48000, 24);
+  let body;
+  t.mock.method(globalThis, "fetch", async () => new Response(body));
+  for (const [cw, data] of [[false, envelope()], [true, signed], [true, stereo],
+    [true, silent], [true, rate], [true, envelope().subarray(0, 56)], [true, Buffer.alloc(12)]]) {
+    body = data;
+    const { original, tone } = await fetchPlayback("/clip", cw, new AbortController().signal);
+    assert.equal(tone, undefined);
+    assert.deepEqual(Buffer.from(await original.arrayBuffer()), data);
+  }
+});
+
+test("unavailable audio and cancelled requests are surfaced to the player", async (t) => {
+  const controller = new AbortController();
+  t.mock.method(globalThis, "fetch", async (url, { signal }) => {
+    signal.throwIfAborted();
+    return new Response(null, { status: url === "/missing" ? 404 : 200 });
+  });
+  await assert.rejects(fetchPlayback("/missing", false, controller.signal), /HTTP 404/);
+  await assert.rejects(fetchPlayback("/empty", true, controller.signal), /empty/);
+  controller.abort();
+  await assert.rejects(fetchPlayback("/clip", true, controller.signal), { name: "AbortError" });
 });

@@ -851,8 +851,9 @@ function DashboardPage() {
               empty={feed === "text" ? "No readable transcripts in the last 24 hours." : `No ${feed === "cw" ? "CW" : "voice"} clips in the last 24 hours.`}
             />}
           </div>
-          <div className="flex justify-between border-t border-gray-700 px-4 py-2 text-xs text-green-400">
+          <div className="flex flex-wrap justify-between gap-2 border-t border-gray-700 px-4 py-2 text-xs text-green-400">
             <Link to={todayLink} className="hover:text-green-300">Today’s audio &rarr;</Link>
+            {audio && <Link to={`${todayLink}&text=1`} className="hover:text-green-300">Today’s transcripts &rarr;</Link>}
             <Link to="/browse" className="hover:text-green-300">All recordings &rarr;</Link>
             <Link to="/weather" className="hover:text-green-300">Weather &amp; warnings</Link>
           </div>
