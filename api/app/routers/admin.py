@@ -761,14 +761,16 @@ def bulk_retranscribe(
         Recording.mode.in_(["voice", "cw"]),
         Recording.transcript.isnot(None),
     )
-    all_recs = query.all()
-    if clear_no_speech_only:
-        recs = [r for r in all_recs if is_no_speech_transcript(r.transcript)]
-    else:
-        recs = all_recs
     cleared = 0
     retry_queued = 0
-    for rec in recs:
+    for key, transcript in query.with_entities(Recording.id, Recording.transcript).yield_per(256):
+        if clear_no_speech_only and not is_no_speech_transcript(transcript):
+            continue
+        # Lock each retry before touching files. A cleanup worker may have
+        # removed the row or an operator may have edited it since selection.
+        rec = query.filter(Recording.id == key).with_for_update().first()
+        if not rec or (clear_no_speech_only and not is_no_speech_transcript(rec.transcript)):
+            continue
         if rec.text_path and os.path.exists(rec.text_path):
             try:
                 unlink_artifact(rec.text_path)

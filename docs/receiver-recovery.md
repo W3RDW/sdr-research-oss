@@ -4,10 +4,20 @@ A fresh heartbeat means the capture process received samples. Use recording coun
 
 ## Protecting audio
 
-- The indexer leaves pending CW clips available for delayed results. A completed negative decode, including likely dot-only noise, keeps its WAV and text sidecar until ordinary retention or explicit deletion. A decoder marker does not count as a transcript. This change cannot recover previously deleted clips.
+- The indexer leaves pending CW clips available for delayed results. By default a completed negative decode, including likely dot-only noise, keeps its WAV and text sidecar until ordinary retention or explicit deletion. A decoder marker does not count as a transcript. This change cannot recover previously deleted clips.
 - The capture guard rejects new, unkeyed CW envelopes that stay nearly flat for at least three seconds before publication. Set `CW_STEADY_GUARD=0` when studying carriers. Fading interference can still pass. The worker uses short median windows to remove impulses before estimating Morse timing.
 - Set `AUDIO_SPOOL_DIR` to a dedicated pod-local memory volume to decouple WAV writes from shared storage. The default is direct recording. With staging enabled, `AUDIO_SPOOL_MIB` defaults to 256. Leave room for active channels and receiver buffers. Reserve enough memory for both in the pod limit. Completed clips survive a container restart on the same volume. Replacing the pod loses any undelivered clips. Check for deferred writes and a full spool before maintenance. Full buffers skip new recordings and retry after five seconds.
 - Allow for the longest clip plus upload delays in `INDEX_FILENAME_SLACK_SECONDS`. Very late uploads can fall outside the index window. Monitor free space, file counts and the oldest pending result after enabling retention of negative decodes.
+
+## Optional cleanup of empty results
+
+Setting `AUTO_DELETE_EMPTY_DECODES=true` **permanently deletes matching recordings throughout the existing archive and on new captures**. It defaults to false. Keep the older, broader `AUTO_DELETE_NO_SPEECH` option off for exact matching.
+
+The rule follows the player labels “No speech detected” for voice (`[no speech detected]` or `[blank_audio]`) and “No decodable CW” for Morse (`[no decodable cw]`, including dot noise normalized to this result). It removes the recording row, WAV, text and companion files. APRS, pending results, decoder errors and other modes are excluded. Conflicting sidecars and queued retries defer cleanup. Independent weather alerts and SSTV images retain their own lifetimes.
+
+A background worker waits at least two minutes after indexing, gives unchecked weather clips up to a day for SAME processing, and visits the archive newest first in small batches. It revisits recent recordings during the sweep and repeats the archive pass after six hours. Deleted clips require a backup to restore.
+
+Run one worker. Enable the setting in a single API process with write access, or leave it disabled there and run `python -m app.services.empty_decodes` with the setting enabled in a separate container using the API image. The separate worker needs database access, the matching voice and CW audio and text directories, read access to weather results, and shared waveform and spectrogram caches. It does not need the APRS directories. The worker logs aggregate removal and file error counts every 30 seconds. Set `EMPTY_DECODE_HEARTBEAT_PATH` to a writable local path to track progress. In the API process the counters are also available as `sdr_indexer_files_deleted_total` with reasons `empty_voice` and `empty_cw`. To stop cleanup, remove the separate worker or disable the setting and restart the API.
 
 ## Receive modes
 

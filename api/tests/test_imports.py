@@ -20,7 +20,7 @@ SERVICES = [
     "alerting", "aprs_is",
     "satellites",
     "world_spots",
-    "activity_feeds", "audio", "hamdb", "indexer",
+    "activity_feeds", "audio", "empty_decodes", "hamdb", "indexer",
     "known_freqs", "metrics", "repeater", "tagging", "transcription", "transcript_status",
 ]
 

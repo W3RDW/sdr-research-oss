@@ -10,10 +10,12 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from prometheus_fastapi_instrumentator import Instrumentator
 
+from .config import settings
 from .database import engine, Base
 from .routers import admin, aprs, events, files, repeaters, search, stats, waveform
 from .services.indexer import ensure_recordings_schema, run_indexer
 from .services.repeater import run_repeater_sync
+from .services.empty_decodes import run_empty_decode_cleanup
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
@@ -83,10 +85,11 @@ async def lifespan(app: FastAPI):
         """))
         ensure_recordings_schema(_conn)
         _conn.commit()
-    indexer_task = asyncio.create_task(run_indexer())
-    repeater_task = asyncio.create_task(run_repeater_sync())
+    tasks = [asyncio.create_task(run_indexer()), asyncio.create_task(run_repeater_sync())]
+    if settings.auto_delete_empty_decodes:
+        tasks.append(asyncio.create_task(run_empty_decode_cleanup()))
     yield
-    for task in (indexer_task, repeater_task):
+    for task in tasks:
         task.cancel()
         try:
             await task

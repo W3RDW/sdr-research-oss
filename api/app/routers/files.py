@@ -15,7 +15,9 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import CallsignInfo, Recording, Repeater
 from ..services.known_freqs import classify_frequency_group, frequency_group_label
-from ..services.transcript_status import has_transcript_sql, transcript_status as _transcript_status
+from ..services.transcript_status import (
+    CW_NO_DECODE, VOICE_NO_SPEECH, has_transcript_sql, transcript_status as _transcript_status,
+)
 from ..services.tagging import extract_callsign_tags, normalize_callsign, parse_ai_tags
 from ..services.transcription import queue_retranscription, unlink_artifact
 
@@ -285,9 +287,8 @@ def browse_files(
 
 def _transcript_reason(recording):
     return {
-        "[no speech detected]": "No speech detected",
-        "[blank_audio]": "No speech detected",
-        "[no decodable cw]": "No decodable CW",
+        **dict.fromkeys(VOICE_NO_SPEECH, "No speech detected"),
+        CW_NO_DECODE: "No decodable CW",
         "[cw decode failed]": "CW decoding failed",
         "[no transcribable audio]": "No result from the voice decoder",
         "[recording too long for auto-transcribe]": "Too long for automatic transcription",
@@ -606,7 +607,7 @@ def update_recording(
     file_id: int, body: UpdateRecordingRequest, db: Session = Depends(get_db)
 ):
     """Update mutable fields on a recording (ai_tags and/or transcript)."""
-    recording = db.query(Recording).filter(Recording.id == file_id).first()
+    recording = db.query(Recording).filter(Recording.id == file_id).with_for_update().first()
     if not recording:
         raise HTTPException(status_code=404, detail="Recording not found")
 
@@ -656,7 +657,7 @@ def reclassify_recording_mode(
         except OSError:
             pass
 
-    recording = db.query(Recording).filter(Recording.id == file_id).first()
+    recording = db.query(Recording).filter(Recording.id == file_id).with_for_update().first()
     if not recording:
         raise HTTPException(status_code=404, detail="Recording not found")
 
@@ -730,7 +731,7 @@ def retag_recording(file_id: int, db: Session = Depends(get_db)):
 @router.post("/{file_id}/retranscribe")
 def retranscribe_recording(file_id: int, db: Session = Depends(get_db)):
     """Clear transcript and delete text file so Whisper re-transcribes on next cycle."""
-    recording = db.query(Recording).filter(Recording.id == file_id).first()
+    recording = db.query(Recording).filter(Recording.id == file_id).with_for_update().first()
     if not recording:
         raise HTTPException(status_code=404, detail="Recording not found")
     if not recording.audio_path:
