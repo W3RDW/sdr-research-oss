@@ -1639,13 +1639,20 @@ def main():
     sat_monitor = SatWindowMonitor(tb)
     sat_monitor.start()
 
+    wait_for_capture(tb)
+
+
+def wait_for_capture(tb):
     try:
         tb.wait()
     except KeyboardInterrupt:
         print("[MAIN] Shutting down...", flush=True)
-        tb.close_all_recordings()
         tb.stop()
         tb.wait()
+    # A peer disconnect also ends the scheduler. Finalize usable clips
+    # locally so the next container can publish them from the same spool.
+    tb.close_all_recordings()
+
 
 if __name__ == "__main__":
     try:
