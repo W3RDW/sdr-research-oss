@@ -5,10 +5,12 @@ import queue
 import re
 import time as _time
 from datetime import datetime, timedelta, timezone
+from itertools import zip_longest
 from pathlib import Path
 from urllib import error, request
 
 import numpy as np
+from scipy.signal import lfilter
 from sqlalchemy import text
 
 from ..config import settings
@@ -314,11 +316,9 @@ def _goertzel_power(samples: np.ndarray, target_hz: float, sample_rate: int) -> 
     k = int(0.5 + N * target_hz / sample_rate)
     omega = 2 * np.pi * k / N
     coeff = 2 * np.cos(omega)
-    s_prev2 = s_prev = 0.0
-    for x in samples:
-        s = float(x) + coeff * s_prev - s_prev2
-        s_prev2 = s_prev
-        s_prev = s
+    # The same recurrence in compiled code avoids millions of Python
+    # iterations per voice clip while the indexer is catching up.
+    s_prev2, s_prev = lfilter([1.0], [1.0, -coeff, 1.0], samples)[-2:]
     return s_prev2 ** 2 + s_prev ** 2 - coeff * s_prev * s_prev2
 
 
@@ -978,6 +978,18 @@ def recording_source(wav_file, directory_name, frequency_hz):
     return "airspy-2m"
 
 
+def _ordered_wavs(names, deferred):
+    """Give both a previous scan and new arrivals time in each bounded pass."""
+    names.sort(key=lambda fn: fn.rsplit("_", 1)[-1], reverse=True)
+    if not deferred:
+        return names
+    # Alternate the oldest backlog with the newest captures. A fresh clip
+    # that missed the last budget still belongs near the front on this pass.
+    waiting = sorted((fn for fn in names if fn in deferred), key=deferred.get)
+    mixed = (fn for pair in zip_longest(waiting, names) for fn in pair if fn is not None)
+    return list(dict.fromkeys(mixed))
+
+
 def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dict,
                     hamdb_budget: dict | None = None, event_loop=None, *, listing=None, partial=False):
     global _last_index_scan_ts
@@ -1023,8 +1035,7 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
                 except ValueError:
                     pass
             wav_names.append(fn)
-        # Finish previous batches first, then prefer recent arrivals.
-        wav_names.sort(key=lambda fn: (fn in deferred, fn.rsplit("_", 1)[-1]), reverse=True)
+        wav_names = _ordered_wavs(wav_names, deferred)
         for pos, fname in enumerate(wav_names):
             if processed and _time.time() > _budget_deadline:
                 retry.update((name, deferred.get(name, scan_since_ts)) for name in wav_names[pos:])

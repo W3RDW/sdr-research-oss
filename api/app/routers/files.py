@@ -108,9 +108,11 @@ def _day_start(day, zone):
     return datetime.combine(day, datetime.min.time(), zone).astimezone(UTC).replace(tzinfo=None)
 
 
-def _audio_scope(query):
-    return query.filter(Recording.mode.in_(("voice", "cw")), Recording.audio_path.isnot(None),
-                        Recording.audio_path != "")
+_AUDIO_MODES = ("voice", "cw")
+
+
+def _with_audio_path(query):
+    return query.filter(Recording.audio_path.isnot(None), Recording.audio_path != "")
 
 
 def _apply_recording_filters(
@@ -129,6 +131,10 @@ def _apply_recording_filters(
     has_transcript: Optional[bool] = None,
     transcript_pending: Optional[bool] = None,
 ):
+    # Combining mode IN (...) with mode = ... can make PostgreSQL read
+    # the whole mode index instead of the bounded (mode, timestamp) range.
+    if (audio_only or transcript_pending is True) and mode not in _AUDIO_MODES:
+        query = query.filter(Recording.mode.in_(_AUDIO_MODES))
     if mode:
         query = query.filter(Recording.mode == mode)
     if frequency_min is not None:
@@ -159,7 +165,7 @@ def _apply_recording_filters(
             query = query.filter(normalized_transcript.ilike(f"%{normalized_callsign}%"))
 
     if audio_only:
-        query = _audio_scope(query)
+        query = _with_audio_path(query)
     if date_tz:
         # Only the station calendar picker opts into whole-day semantics.
         zone = _zone(date_tz)
@@ -182,10 +188,7 @@ def _apply_recording_filters(
         query = query.filter(present if has_transcript else ~present)
 
     if transcript_pending is True:
-        query = query.filter(
-            Recording.mode.in_(["voice", "cw"]),
-            Recording.transcript.is_(None),
-        )
+        query = query.filter(Recording.transcript.is_(None))
 
     return query
 
@@ -329,10 +332,10 @@ def recent_audio(response: Response, tz: str = "UTC", db: Session = Depends(get_
     day = now.astimezone(zone).date()
     end = now.replace(tzinfo=None)
     start = _day_start(day, zone)
-    audio = _audio_scope(db.query(Recording)).filter(Recording.timestamp <= end)
+    audio = _with_audio_path(db.query(Recording)).filter(Recording.timestamp <= end)
     weather = Recording.frequency_hz.between(162400000, 162550000)
     counts = (
-        audio.filter(Recording.timestamp >= start)
+        audio.filter(Recording.mode.in_(_AUDIO_MODES), Recording.timestamp >= start)
         .with_entities(
             Recording.mode, Recording.source_sdr, func.count().label("total"),
             func.count().filter(Recording.transcript.is_(None)).label("pending"),
@@ -354,11 +357,13 @@ def recent_audio(response: Response, tz: str = "UTC", db: Session = Depends(get_
         Recording.timestamp.desc(), Recording.id.desc())
     feeds = {
         mode: [_recording_summary(r, True) for r in recent.filter(Recording.mode == mode).limit(15)]
-        for mode in ("voice", "cw")
+        for mode in _AUDIO_MODES
     }
     # Frequent weather broadcasts must not bury rarer amateur decodes.
     # Apply the same final quality check as the player before limiting results.
-    candidates = recent.filter(has_transcript_sql(Recording.transcript)).order_by(None).order_by(
+    candidates = recent.filter(
+        Recording.mode.in_(_AUDIO_MODES), has_transcript_sql(Recording.transcript)
+    ).order_by(None).order_by(
         func.coalesce(weather, False), Recording.timestamp.desc(), Recording.id.desc())
     feeds["text"] = []
     for r in candidates.yield_per(30):

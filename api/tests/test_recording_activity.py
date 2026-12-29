@@ -71,6 +71,9 @@ def test_station_day_and_separate_recent_feeds(activity):
     data = client.get("/api/v1/files/recent?tz=America/New_York").json()
     assert len(queries) == 4
     assert all("recordings.timestamp >=" in q and "recordings.timestamp <=" in q for q in queries)
+    by_mode = [q for q in queries if " LIMIT " in q]
+    assert len(by_mode) == 2
+    assert all("recordings.mode = " in q and "recordings.mode IN" not in q for q in by_mode)
     assert data["date"] == "2026-12-29" and data["total"] == 24
     assert data["by_mode"] == {"cw": 20, "voice": 4} and data["pending"] == 1
     assert data["by_source"]["rtl-hf"] == {"voice": 0, "weather": 1, "cw": 0}
@@ -125,6 +128,27 @@ def test_browse_whole_day_preview_and_count_free_pagination(activity):
     assert first["total"] is None and first["has_more"] and first["items"][0]["id"] == 3
     assert not second["has_more"] and second["items"][0]["transcript_preview"] == "test preview"
     assert client.get("/api/v1/files/2").json()["transcript"] == "test preview"
+
+
+@pytest.mark.parametrize("mode", ["cw", "voice", "sstv"])
+def test_single_mode_audio_queries_keep_their_scope(activity, mode):
+    client, add, queries = activity
+    add(1, 4, mode="cw")
+    add(2, 3, mode="voice")
+    add(3, 2, mode="sstv")
+    add(4, 1, mode=mode, audio=False)
+    add(5, 1, mode=mode, transcript="complete")
+    params = dict(mode=mode, audio_only=True, transcript_pending=True,
+                  date_from="2026-12-29", date_to="2026-12-29", date_tz="UTC")
+    result = client.get("/api/v1/files/browse", params=params).json()
+    expected = {"voice": [2], "cw": [1], "sstv": []}[mode]
+    assert [item["id"] for item in result["items"]] == expected
+    assert result["total"] == len(expected)
+    if mode in ("cw", "voice"):
+        assert all("recordings.mode IN" not in query for query in queries)
+    assert client.post("/api/v1/files/bulk-delete-browse", json={**params, "dry_run": True}).json() == {
+        "matched": len(expected), "deleted": 0,
+    }
 
 
 @pytest.mark.parametrize("day,hours", [("2026-03-08", 23), ("2026-11-01", 25)])
