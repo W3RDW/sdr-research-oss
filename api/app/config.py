@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     text_base_path: str = "/data/text"
     cache_path: str = "/cache"
     auto_delete_no_speech: bool = False
+    auto_delete_empty_decodes: bool = False
     ollama_enabled: bool = False
     ollama_url: str = "http://ollama:11434"
     ollama_model: str = "llama3.1:8b"

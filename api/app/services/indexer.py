@@ -895,7 +895,8 @@ def _cw_transcript_is_dot_noise(transcript: str | None) -> bool:
 def decoded_text(mode, transcript):
     """Keep the original WAV and decoder sidecar, including ambiguous Morse."""
     if mode == "cw" and transcript:
-        if _cw_transcript_is_dot_noise(transcript) or transcript.strip().lower() in FAILED_MARKERS:
+        # A failed decode is retryable and must never become a completed negative.
+        if _cw_transcript_is_dot_noise(transcript) or transcript.strip().lower() == CW_NO_DECODE:
             return CW_NO_DECODE
     return transcript
 
