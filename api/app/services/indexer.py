@@ -1900,6 +1900,7 @@ _last_sat_windows: float = 0.0
 _last_daily_digest: float = 0.0
 _last_digest_sent: datetime | None = None
 _AUTO_RETENTION_INTERVAL = 86400.0   # 24 hours
+_RETENTION_BATCH_SIZE = 256
 _DAILY_DIGEST_INTERVAL = 86400.0     # 24 hours
 
 
@@ -1917,6 +1918,27 @@ if _raw_mode_days:
             except ValueError:
                 pass
 
+
+def _retention_candidates(db, default_cutoff, mode_cutoffs):
+    """Stream only the file references eligible under the configured cutoffs."""
+    from sqlalchemy import case, func
+    from sqlalchemy.orm import load_only
+
+    # Keep a simple timestamp bound for the index, then exclude long-lived
+    # modes in SQL. Loading every row older than the shortest retention can
+    # bring most of the archive into memory before live indexing resumes.
+    newest_cutoff = max([default_cutoff, *mode_cutoffs.values()])
+    query = db.query(Recording).options(load_only(
+        Recording.id, Recording.mode, Recording.timestamp, Recording.audio_path,
+        Recording.text_path, Recording.waveform_cached, Recording.spectrogram_cached,
+    )).filter(Recording.timestamp < newest_cutoff)
+    if mode_cutoffs:
+        mode = func.coalesce(func.nullif(Recording.mode, ""), "unknown")
+        cutoff = case(mode_cutoffs, value=mode, else_=default_cutoff)
+        query = query.filter(Recording.timestamp < cutoff)
+    return query.yield_per(_RETENTION_BATCH_SIZE)
+
+
 def _run_auto_retention():
     """Delete recordings older than RETENTION_DAYS with per-mode overrides. Runs at most once per day."""
     if settings.retention_days <= 0:
@@ -1932,17 +1954,9 @@ def _run_auto_retention():
                 mode_cutoffs[mode_name] = now - timedelta(days=days)
         default_cutoff = now - timedelta(days=default_days)
 
-        # Query all recordings older than the most aggressive (shortest) cutoff
-        # so we don't miss any mode with shorter retention than the default
-        most_recent_cutoff = default_cutoff
-        for mc in mode_cutoffs.values():
-            if mc > most_recent_cutoff:
-                most_recent_cutoff = mc
-        recordings = db.query(Recording).filter(Recording.timestamp < most_recent_cutoff).all()
-
         deleted = 0
         deleted_by_mode: dict[str, int] = {}
-        for rec in recordings:
+        for rec in _retention_candidates(db, default_cutoff, mode_cutoffs):
             rec_mode = rec.mode or "unknown"
             cutoff = mode_cutoffs.get(rec_mode, default_cutoff)
             if rec.timestamp >= cutoff:
@@ -1956,6 +1970,10 @@ def _run_auto_retention():
             db.delete(rec)
             deleted += 1
             deleted_by_mode[rec_mode] = deleted_by_mode.get(rec_mode, 0) + 1
+            # The session retains deleted objects until flush. Keep the
+            # existing single transaction even across a large catch-up.
+            if deleted % _RETENTION_BATCH_SIZE == 0:
+                db.flush()
         db.commit()
         if deleted:
             breakdown = ", ".join(f"{m}={c}" for m, c in sorted(deleted_by_mode.items()))
