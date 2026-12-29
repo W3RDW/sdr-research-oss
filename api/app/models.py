@@ -87,7 +87,7 @@ class Recording(Base):
     waveform_cached = Column(String(512), nullable=True)
     spectrogram_cached = Column(String(512), nullable=True)
     notes = Column(Text, nullable=True)           # operator-written notes
-    dtmf_tones = Column(String(255), nullable=True)  # detected DTMF sequence, e.g. "12*#"
+    dtmf_tones = Column(Text, nullable=True)  # detected DTMF sequence, e.g. "12*#"
     signal_db = Column(Float, nullable=True)          # RMS signal level in dBFS
     source_sdr = Column(String(30), nullable=True)   # hardware source: airspy-2m, rtl-70cm, rtl-pager, rx888-hf
     created_at = Column(DateTime, default=datetime.utcnow)

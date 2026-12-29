@@ -38,10 +38,12 @@ export default defineConfig({
         runtimeCaching: [
           {
             // Read-only JSON API responses: serve from network, fall back to
-            // cache when offline. Never touch audio streams or SSE.
+            // cache when offline. Recording lists, text and streams must stay fresh.
             urlPattern: ({ url, request }) =>
               url.pathname.startsWith("/api/") &&
               request.method === "GET" &&
+              !url.pathname.startsWith("/api/v1/files/") &&
+              url.pathname !== "/api/v1/admin/sdr-health" &&
               !url.pathname.includes("/stream") &&
               !url.pathname.startsWith("/api/v1/events"),
             handler: "NetworkFirst",

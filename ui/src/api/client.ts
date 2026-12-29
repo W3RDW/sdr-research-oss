@@ -46,6 +46,8 @@ export interface Recording extends FrequencyGroupInfo {
   source_audio_id?: number | null;
   has_transcript?: boolean;
   transcript_status?: "yes" | "pending" | "no";
+  transcript_preview?: string;
+  transcript_reason?: string | null;
   transcript?: string;
   callsign_tags?: string[];
   ai_tags?: string[];
@@ -96,12 +98,32 @@ export interface RepeaterBrowseParams {
 
 export interface BrowseResponse {
   total: number;
+  has_more: boolean;
   page: number;
   limit: number;
   items: Recording[];
 }
 
+export interface RecentAudio {
+  date: string;
+  as_of: string;
+  total: number;
+  by_mode: { voice?: number; cw?: number };
+  by_source: Record<string, { voice: number; cw: number; weather: number }>;
+  weather: number;
+  pending: number;
+  feeds: Record<"voice" | "cw" | "text", Recording[]>;
+}
+
+export async function getRecentAudio(tz: string, signal?: AbortSignal): Promise<RecentAudio> {
+  const { data } = await api.get("/files/recent", { params: { tz }, signal, timeout: 12000 });
+  return data;
+}
+
 export interface BrowseParams {
+  audio_only?: boolean;
+  date_tz?: string;
+  include_preview?: boolean;
   mode?: string;
   frequency_min?: number;
   frequency_max?: number;
@@ -138,7 +160,11 @@ export interface WaveformData {
   sample_rate: number;
 }
 
-export async function browseFiles(params: BrowseParams, signal?: AbortSignal): Promise<BrowseResponse> {
+type BrowsePageResult = Omit<BrowseResponse, "total"> & { total: number | null };
+
+export function browseFiles(params: BrowseParams & { include_total: boolean }, signal?: AbortSignal): Promise<BrowsePageResult>;
+export function browseFiles(params: BrowseParams, signal?: AbortSignal): Promise<BrowseResponse>;
+export async function browseFiles(params: BrowseParams, signal?: AbortSignal): Promise<BrowsePageResult> {
   const { data } = await api.get("/files/browse", { params, signal });
   return data;
 }
@@ -189,7 +215,7 @@ export async function bulkDeleteFiles(
   return data;
 }
 
-export interface BulkDeleteFilteredParams extends Omit<BrowseParams, "page" | "limit"> {
+export interface BulkDeleteFilteredParams extends Omit<BrowseParams, "page" | "limit" | "include_preview"> {
   expected_count?: number;
   dry_run?: boolean;
 }
@@ -634,14 +660,15 @@ export async function updateTranscript(
 
 // SDR health
 export interface SdrHealth {
-  band: "all" | "2m" | "70cm";
+  band: "all" | "2m" | "70cm" | "hf-rtl";
+  source?: "heartbeat" | "recording" | "pod" | "unknown";
   last_seen_seconds: number | null;
   last_seen_at: string | null;
   healthy: boolean;
   status: string;
 }
 
-export async function getSdrHealth(band?: "2m" | "70cm"): Promise<SdrHealth> {
+export async function getSdrHealth(band?: "2m" | "70cm" | "hf-rtl"): Promise<SdrHealth> {
   const { data } = await api.get("/admin/sdr-health", {
     params: band ? { band } : undefined,
   });

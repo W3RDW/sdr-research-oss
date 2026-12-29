@@ -12,7 +12,7 @@ from prometheus_fastapi_instrumentator import Instrumentator
 
 from .database import engine, Base
 from .routers import admin, aprs, events, files, repeaters, search, stats, waveform
-from .services.indexer import run_indexer
+from .services.indexer import ensure_recordings_schema, run_indexer
 from .services.repeater import run_repeater_sync
 
 
@@ -81,6 +81,7 @@ async def lifespan(app: FastAPI):
               END IF;
             END $$;
         """))
+        ensure_recordings_schema(_conn)
         _conn.commit()
     indexer_task = asyncio.create_task(run_indexer())
     repeater_task = asyncio.create_task(run_repeater_sync())

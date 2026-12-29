@@ -2,10 +2,11 @@ import io
 import os
 import re
 import zipfile
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Optional, List
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse, FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import desc, func, or_, text as sql_text
@@ -45,6 +46,8 @@ class BulkDeleteFilteredRequest(BaseModel):
     callsign: Optional[str] = None
     date_from: Optional[datetime] = None
     date_to: Optional[datetime] = None
+    date_tz: Optional[str] = None
+    audio_only: bool = False
     duration_min: Optional[float] = None
     duration_max: Optional[float] = None
     has_transcript: Optional[bool] = None
@@ -93,6 +96,23 @@ def _frequency_group_fields(
     }
 
 
+def _zone(name: str):
+    try:
+        return ZoneInfo(name)
+    except (ValueError, OSError, ZoneInfoNotFoundError):
+        raise HTTPException(status_code=422, detail="Invalid time zone")
+
+
+def _day_start(day, zone):
+    # Stored timestamps are naive UTC. Local midnights can be 23 or 25 hours apart.
+    return datetime.combine(day, datetime.min.time(), zone).astimezone(UTC).replace(tzinfo=None)
+
+
+def _audio_scope(query):
+    return query.filter(Recording.mode.in_(("voice", "cw")), Recording.audio_path.isnot(None),
+                        Recording.audio_path != "")
+
+
 def _apply_recording_filters(
     query,
     mode: Optional[str] = None,
@@ -102,6 +122,8 @@ def _apply_recording_filters(
     callsign: Optional[str] = None,
     date_from: Optional[datetime] = None,
     date_to: Optional[datetime] = None,
+    date_tz: Optional[str] = None,
+    audio_only: bool = False,
     duration_min: Optional[float] = None,
     duration_max: Optional[float] = None,
     has_transcript: Optional[bool] = None,
@@ -136,10 +158,20 @@ def _apply_recording_filters(
             )
             query = query.filter(normalized_transcript.ilike(f"%{normalized_callsign}%"))
 
-    if date_from:
-        query = query.filter(Recording.timestamp >= date_from)
-    if date_to:
-        query = query.filter(Recording.timestamp <= date_to)
+    if audio_only:
+        query = _audio_scope(query)
+    if date_tz:
+        # Only the station calendar picker opts into whole-day semantics.
+        zone = _zone(date_tz)
+        if date_from:
+            query = query.filter(Recording.timestamp >= _day_start(date_from.date(), zone))
+        if date_to:
+            query = query.filter(Recording.timestamp < _day_start(date_to.date() + timedelta(days=1), zone))
+    else:
+        if date_from:
+            query = query.filter(Recording.timestamp >= date_from)
+        if date_to:
+            query = query.filter(Recording.timestamp <= date_to)
     if duration_min is not None:
         query = query.filter(Recording.duration_seconds >= duration_min)
     if duration_max is not None:
@@ -187,6 +219,7 @@ def _browse_scope(query, mode, callsign, tag, repeater):
 
 @router.get("/browse")
 def browse_files(
+    response: Response,
     mode: Optional[str] = Query(None, pattern="^(cw|voice|aprs|pager|eas|acars|vdl2|hfdl|sstv)$"),
     frequency_min: Optional[float] = None,
     frequency_max: Optional[float] = None,
@@ -196,16 +229,22 @@ def browse_files(
     repeater: Optional[str] = Query(None, min_length=1, max_length=20),
     date_from: Optional[datetime] = None,
     date_to: Optional[datetime] = None,
+    date_tz: Optional[str] = None,
+    audio_only: bool = False,
     duration_min: Optional[float] = Query(None, ge=0),
     duration_max: Optional[float] = Query(None, ge=0),
     has_transcript: Optional[bool] = None,
     transcript_pending: Optional[bool] = None,
+    include_total: bool = True,
+    include_preview: bool = False,
     page: int = Query(1, ge=1),
     limit: int = Query(50, ge=1, le=500),
     db: Session = Depends(get_db),
 ):
     """List recordings with optional filters. APRS is excluded — use the APRS tab."""
     _validate_duration_bounds(duration_min, duration_max)
+    if include_preview:
+        response.headers["Cache-Control"] = "private, no-store"
 
     query = _apply_recording_filters(
         db.query(Recording),
@@ -216,45 +255,126 @@ def browse_files(
         callsign=callsign,
         date_from=date_from,
         date_to=date_to,
+        date_tz=date_tz,
+        audio_only=audio_only,
         duration_min=duration_min,
         duration_max=duration_max,
         has_transcript=has_transcript,
         transcript_pending=transcript_pending,
     )
     query = _browse_scope(query, mode, callsign, tag, repeater)
-    total = query.count()
+    total = query.count() if include_total else None
     recordings = (
-        query.order_by(desc(Recording.timestamp))
+        query.order_by(desc(Recording.timestamp), desc(Recording.id))
         .offset((page - 1) * limit)
-        .limit(limit)
+        .limit(limit if include_total else limit + 1)
         .all()
     )
 
     return {
         "total": total,
+        "has_more": page * limit < total if include_total else len(recordings) > limit,
         "page": page,
         "limit": limit,
-        "items": [
-            {
-                "id": r.id,
-                "filename": r.filename,
-                "has_audio": bool(r.audio_path),
-                "mode": r.mode,
-                "frequency_hz": r.frequency_hz,
-                "frequency_label": r.frequency_label,
-                **_frequency_group_fields(r.frequency_hz, r.frequency_label, r.mode, r.repeater_id),
-                "timestamp": r.timestamp.isoformat() if r.timestamp else None,
-                "duration_seconds": r.duration_seconds,
-                "has_transcript": _transcript_status(r) == "yes",
-                "transcript_status": _transcript_status(r),
-                "signal_db": r.signal_db,
-                "source_sdr": getattr(r, "source_sdr", None),
-                "callsign_tags": (callsign_tags := extract_callsign_tags(r.transcript)),
-                "ai_tags": (ai_tags := parse_ai_tags(r.ai_tags)),
-                "tags": _all_tags(callsign_tags, ai_tags),
-            }
-            for r in recordings
-        ],
+        "items": [_recording_summary(r, include_preview) for r in recordings[:limit]],
+    }
+
+
+def _transcript_reason(recording):
+    return {
+        "[no speech detected]": "No speech detected",
+        "[blank_audio]": "No speech detected",
+        "[no decodable cw]": "No decodable CW",
+        "[cw decode failed]": "CW decoding failed",
+        "[no transcribable audio]": "No result from the voice decoder",
+        "[recording too long for auto-transcribe]": "Too long for automatic transcription",
+    }.get((recording.transcript or "").strip().lower())
+
+
+def _recording_summary(r, preview):
+    status = _transcript_status(r)
+    callsigns = extract_callsign_tags(r.transcript)
+    tags = parse_ai_tags(r.ai_tags)
+    result = {
+        "id": r.id,
+        "filename": r.filename,
+        "has_audio": bool(r.audio_path),
+        "mode": r.mode,
+        "frequency_hz": r.frequency_hz,
+        "frequency_label": r.frequency_label,
+        **_frequency_group_fields(r.frequency_hz, r.frequency_label, r.mode, r.repeater_id),
+        "timestamp": r.timestamp.isoformat() if r.timestamp else None,
+        "duration_seconds": r.duration_seconds,
+        "has_transcript": status == "yes",
+        "transcript_status": status,
+        "transcript_reason": _transcript_reason(r),
+        "signal_db": r.signal_db,
+        "source_sdr": getattr(r, "source_sdr", None),
+        "callsign_tags": callsigns,
+        "ai_tags": tags,
+        "tags": _all_tags(callsigns, tags),
+    }
+    if preview and status == "yes" and r.mode in ("voice", "cw"):
+        snippet = " ".join(r.transcript.split())
+        result["transcript_preview"] = snippet[:180] + ("…" if len(snippet) > 180 else "")
+    return result
+
+
+@router.get("/recent")
+def recent_audio(response: Response, tz: str = "UTC", db: Session = Depends(get_db)):
+    """Today's indexed voice/CW audio and recent clips independent of archive statistics."""
+    response.headers["Cache-Control"] = "private, no-store"
+    now = datetime.now(UTC)
+    zone = _zone(tz)
+    day = now.astimezone(zone).date()
+    end = now.replace(tzinfo=None)
+    start = _day_start(day, zone)
+    audio = _audio_scope(db.query(Recording)).filter(Recording.timestamp <= end)
+    weather = Recording.frequency_hz.between(162400000, 162550000)
+    counts = (
+        audio.filter(Recording.timestamp >= start)
+        .with_entities(
+            Recording.mode, Recording.source_sdr, func.count().label("total"),
+            func.count().filter(Recording.transcript.is_(None)).label("pending"),
+            func.count().filter(Recording.mode == "voice", weather).label("weather"),
+        )
+        .group_by(Recording.mode, Recording.source_sdr).all()
+    )
+    by_mode = {}
+    by_source = {}
+    for row in counts:
+        by_mode[row.mode] = by_mode.get(row.mode, 0) + row.total
+        if row.source_sdr:
+            source = by_source.setdefault(row.source_sdr, {"voice": 0, "cw": 0, "weather": 0})
+            source[row.mode] += row.total - row.weather
+            source["weather"] += row.weather
+    # Keep yesterday's last clips visible across midnight. Separate limits
+    # prevent bursts of undecodable CW from pushing voice or text off the page.
+    recent = audio.filter(Recording.timestamp >= end - timedelta(hours=24)).order_by(
+        Recording.timestamp.desc(), Recording.id.desc())
+    feeds = {
+        mode: [_recording_summary(r, True) for r in recent.filter(Recording.mode == mode).limit(15)]
+        for mode in ("voice", "cw")
+    }
+    # Frequent weather broadcasts must not bury rarer amateur decodes.
+    # Apply the same final quality check as the player before limiting results.
+    candidates = recent.filter(has_transcript_sql(Recording.transcript)).order_by(None).order_by(
+        func.coalesce(weather, False), Recording.timestamp.desc(), Recording.id.desc())
+    feeds["text"] = []
+    for r in candidates.yield_per(30):
+        if _transcript_status(r) == "yes":
+            feeds["text"].append(_recording_summary(r, True))
+            if len(feeds["text"]) == 15:
+                break
+    return {
+        "date": day.isoformat(),
+        "as_of": now.isoformat(),
+        "total": sum(by_mode.values()),
+        "by_mode": by_mode,
+        "by_source": by_source,
+        "weather": sum(row.weather for row in counts),
+        "pending": sum(row.pending for row in counts),
+        "feeds": feeds,
     }
 
 
@@ -376,6 +496,7 @@ def get_file(file_id: int, db: Session = Depends(get_db)):
         "duration_seconds": recording.duration_seconds,
         "transcript": recording.transcript,
         "transcript_status": _transcript_status(recording),
+        "transcript_reason": _transcript_reason(recording),
         "frequency_label": recording.frequency_label,
         **_frequency_group_fields(recording.frequency_hz, recording.frequency_label, recording.mode, recording.repeater_id),
         "callsign_tags": callsign_tags,
@@ -792,6 +913,8 @@ def bulk_delete_filtered_files(
         callsign=body.callsign,
         date_from=body.date_from,
         date_to=body.date_to,
+        date_tz=body.date_tz,
+        audio_only=body.audio_only,
         duration_min=body.duration_min,
         duration_max=body.duration_max,
         has_transcript=body.has_transcript,

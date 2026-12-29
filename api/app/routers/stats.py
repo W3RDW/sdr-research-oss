@@ -111,20 +111,23 @@ def _time_histograms(base_q):
 
 
 def _compute_stats(db: Session):
-    # All headline counts come from one snapshot, even while new rows arrive.
+    # Compute headline and frequency counts together. Running a second
+    # full frequency-index scan can exceed the database statement timeout.
     mode_rows = (
         db.query(
-            Recording.mode,
+            Recording.mode, Recording.frequency_hz, Recording.frequency_label,
             func.count().label("total"),
             func.sum(Recording.duration_seconds).label("duration"),
             func.count().filter(has_transcript_sql(Recording.transcript)).label("transcribed"),
             func.count(Recording.repeater_id).label("matched"),
             func.count(Recording.frequency_label).label("labeled"),
         )
-        .group_by(Recording.mode)
+        .group_by(Recording.mode, Recording.frequency_hz, Recording.frequency_label)
         .all()
     )
-    by_mode = {row.mode: row.total for row in mode_rows}
+    by_mode = Counter()
+    for row in mode_rows:
+        by_mode[row.mode] += row.total
     total_recordings = sum(by_mode.values())
     total_duration = sum((row.duration or 0.0 for row in mode_rows), 0.0)
     with_transcript = sum(row.transcribed for row in mode_rows)
@@ -145,22 +148,14 @@ def _compute_stats(db: Session):
 
     total_repeaters = db.query(func.count(Repeater.id)).scalar() or 0
 
-    freq_rows = db.execute(
-        text(
-            """
-            SELECT frequency_hz, frequency_label, COUNT(*) AS cnt
-            FROM recordings
-            WHERE frequency_hz IS NOT NULL
-            GROUP BY frequency_hz, frequency_label
-            """
-        )
-    ).fetchall()
     collapsed_freqs = {}
     frequency_group_totals: Counter[str] = Counter()
-    for row in freq_rows:
+    for row in mode_rows:
+        if row.frequency_hz is None:
+            continue
         label = row.frequency_label.strip() if isinstance(row.frequency_label, str) else row.frequency_label
         hz = float(row.frequency_hz) if row.frequency_hz is not None else None
-        count = int(row.cnt or 0)
+        count = int(row.total)
         fields = _frequency_group_fields(hz, label)
         frequency_group_totals[fields["frequency_group"]] += count
         if fields["frequency_group"] == "emergency":

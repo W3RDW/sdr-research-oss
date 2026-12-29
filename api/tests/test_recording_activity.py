@@ -1,0 +1,170 @@
+"""Recording reads with a station clock and synthetic clips, no RF or archive."""
+import asyncio
+from datetime import UTC, datetime, timedelta
+from unittest.mock import MagicMock, Mock
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from app import main
+from app.database import get_db
+from app.models import Recording
+from app.routers import files
+from app.services import indexer
+
+
+@pytest.fixture
+def activity(monkeypatch):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    queries = []
+    now = datetime(2026, 12, 29, 5, 30, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(files, "datetime", Clock)
+    with Session(engine) as db:
+        # PostgreSQL-only JSONB and TSVECTOR are read as strings in this fixture.
+        cols = ", ".join(f"{col.name} {col.type if col.name not in ('ai_tags', 'search_vector') else 'TEXT'}"
+                         for col in Recording.__table__.columns)
+        db.execute(text(f"CREATE TABLE recordings ({cols})"))
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def observe(conn, cursor, statement, params, context, executemany):
+            if statement.lstrip().upper().startswith("SELECT"):
+                queries.append(statement)
+
+        def add(i, minutes, mode="voice", transcript=None, audio=True, source=None, hz=None):
+            db.add(Recording(id=i, filename=f"{i}.wav", mode=mode, transcript=transcript,
+                             created_at=now, updated_at=now,
+                             source_sdr=source, frequency_hz=hz, audio_path=f"/audio/{i}.wav" if audio else None,
+                             timestamp=now.replace(tzinfo=None) - timedelta(minutes=minutes)))
+            db.commit()
+
+        main.app.dependency_overrides[get_db] = lambda: db
+        try:
+            yield TestClient(main.app), add, queries
+        finally:
+            main.app.dependency_overrides.pop(get_db)
+    engine.dispose()
+
+
+def test_station_day_and_separate_recent_feeds(activity):
+    client, add, queries = activity
+    add(1, 31, transcript="previous day")
+    add(2, 30, transcript="synthetic   voice\n" + "x" * 200)
+    add(3, 20, transcript="[no speech detected]", source="rtl-hf", hz=162425000)
+    add(4, 10, source="airspy-2m", hz=146520000)
+    add(5, 4, mode="sstv", transcript="image")
+    add(6, 3, mode="aprs", transcript="packet", audio=False)
+    add(7, 2, transcript="missing audio", audio=False)
+    add(8, 1, transcript="Thank you for watching.")
+    add(9, 24 * 60 + 1, transcript="outside recent")
+    add(10, -1, transcript="future")
+    for i in range(11, 31):
+        add(i, 1, mode="cw", transcript="[no decodable cw]")
+    data = client.get("/api/v1/files/recent?tz=America/New_York").json()
+    assert len(queries) == 4
+    assert all("recordings.timestamp >=" in q and "recordings.timestamp <=" in q for q in queries)
+    assert data["date"] == "2026-12-29" and data["total"] == 24
+    assert data["by_mode"] == {"cw": 20, "voice": 4} and data["pending"] == 1
+    assert data["by_source"]["rtl-hf"] == {"voice": 0, "weather": 1, "cw": 0}
+    assert data["by_source"]["airspy-2m"]["voice"] == 1 and data["weather"] == 1
+    feeds = data["feeds"]
+    assert [r["id"] for r in feeds["text"]] == [2, 1]
+    assert feeds["text"][0]["transcript_preview"].startswith("synthetic voice x")
+    assert len(feeds["text"][0]["transcript_preview"]) == 181
+    assert "transcript" not in feeds["text"][0]
+    assert len(feeds["cw"]) == 15
+    assert feeds["cw"][0]["transcript_reason"] == "No decodable CW"
+    assert all("transcript_preview" not in r for r in feeds["cw"])
+    assert [r["transcript_status"] for r in feeds["voice"]] == ["no", "pending", "no", "yes", "yes"]
+    assert feeds["voice"][2]["transcript_reason"] == "No speech detected"
+    assert client.get("/api/v1/files/recent?tz=bad-zone").status_code == 422
+
+
+def test_text_feed_surfaces_amateur_audio_beyond_weather_and_filtered_results(activity):
+    client, add, _ = activity
+    add(1, 60, transcript="synthetic test", hz=146520000)
+    for i in range(2, 34):
+        add(i, i, transcript="Thank you for watching.", hz=146520000)
+        add(i + 100, i, transcript="weather sample", hz=162425000)
+    result = client.get("/api/v1/files/recent")
+    assert "no-store" in result.headers["cache-control"]
+    readings = result.json()["feeds"]["text"]
+    assert len(readings) == 15 and readings[0]["id"] == 1
+    assert readings[1]["id"] == 102
+
+
+def test_browse_whole_day_preview_and_count_free_pagination(activity):
+    client, add, queries = activity
+    add(1, 31)
+    add(2, 30, transcript="test preview")
+    add(3, 5, mode="cw")
+    add(4, 0, mode="sstv")
+    add(5, -1410)
+    path = "/api/v1/files/browse"
+    params = dict(date_tz="America/New_York", date_from="2026-12-29", date_to="2026-12-29", audio_only=True)
+    page = client.get(path, params=params).json()
+    assert page["total"] == 2 and not page["has_more"]
+    assert [r["id"] for r in page["items"]] == [3, 2]
+    assert "transcript_preview" not in page["items"][1]
+    assert client.post("/api/v1/files/bulk-delete-browse", json={**params, "dry_run": True}).json() == {
+        "matched": 2, "deleted": 0,
+    }
+    queries.clear()
+    params.update(include_preview=True, include_total=False, limit=1)
+    first = client.get(path, params=params).json()
+    second = client.get(path, params={**params, "page": 2}).json()
+    assert len(queries) == 2 and all("count(" not in q for q in queries)
+    assert first["total"] is None and first["has_more"] and first["items"][0]["id"] == 3
+    assert not second["has_more"] and second["items"][0]["transcript_preview"] == "test preview"
+    assert client.get("/api/v1/files/2").json()["transcript"] == "test preview"
+
+
+@pytest.mark.parametrize("day,hours", [("2026-03-08", 23), ("2026-11-01", 25)])
+def test_station_clock_on_dst_transition(day, hours):
+    date = datetime.fromisoformat(day).date()
+    tz = files._zone("America/New_York")
+    assert files._day_start(date + timedelta(days=1), tz) - files._day_start(date, tz) == timedelta(hours=hours)
+
+
+def test_schema_setup_is_startup_only(monkeypatch, tmp_path):
+    db = Mock()
+    db.query.return_value.filter.return_value.order_by.return_value.limit.return_value = []
+    monkeypatch.setattr(main, "engine", MagicMock())
+    monkeypatch.setattr(main.Base.metadata, "create_all", Mock())
+    monkeypatch.setattr(indexer, "SessionLocal", lambda: db)
+    monkeypatch.setattr(indexer, "_last_index_scan_ts", {})
+    monkeypatch.setattr(indexer, "_last_aprs_scan_ts", 0)
+    monkeypatch.setattr(indexer, "_hfdl_ts", [0])
+    monkeypatch.setattr(indexer, "_sstv_ts", [0])
+    setup = Mock()
+    monkeypatch.setattr(main, "ensure_recordings_schema", setup)
+    monkeypatch.setattr(indexer, "ensure_recordings_schema", setup)
+
+    async def worker():
+        await asyncio.sleep(60)
+
+    async def exercise():
+        async with main.lifespan(main.app):
+            setup.assert_called_once()
+            for _ in range(2):
+                indexer.index_directory("voice", str(tmp_path), str(tmp_path), {})
+                indexer.index_aprs_directory(str(tmp_path))
+                indexer.index_hfdl_directory(str(tmp_path))
+                indexer.index_sstv_directory(str(tmp_path))
+                indexer._index_text_only_directory("eas", str(tmp_path), [0], "EAS_NO_ALERT")
+                indexer.prune_missing_recordings()
+            setup.assert_called_once()
+            db.execute.assert_not_called()
+            db.rollback.assert_not_called()
+
+    monkeypatch.setattr(main, "run_indexer", worker)
+    monkeypatch.setattr(main, "run_repeater_sync", worker)
+    asyncio.run(exercise())

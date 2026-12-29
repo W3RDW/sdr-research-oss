@@ -6,20 +6,19 @@ import {
   getStats,
   getSdrHealth,
   getSpotStats,
-  getSpotBands,
-  browseFiles,
+  getRecentAudio,
   listAprsStations,
   getActivityHeatmap,
   Recording,
   SdrHealth,
   SpotStats,
-  BandActivity,
+  RecentAudio,
   ActivitySeries,
   StatsResponse,
   FrequencyCount,
   buildEventStreamUrl,
 } from "../api/client";
-import { formatDateTime } from "../utils/time";
+import { formatDateTime, formatTime, TZ } from "../utils/time";
 import {
   FREQUENCY_GROUP_ORDER,
   getFrequencyGroupLabel,
@@ -117,103 +116,29 @@ function getFrequencyTarget(entry: FrequencyCount): string | null {
 
 // ── Band Status Card ─────────────────────────────────────────────────
 
-function BandStatusCard({
-  label,
-  band,
-  health,
-  isLoading,
-}: {
+function BandStatusCard({ label, band, health, isLoading, audio, source }: {
   label: string;
   band: string;
   health: SdrHealth | undefined;
   isLoading: boolean;
+  audio: RecentAudio | undefined;
+  source: string;
 }) {
-  const healthy = health?.healthy ?? false;
-  const statusText = isLoading
-    ? "Checking..."
-    : health
-      ? health.status
-      : "Unavailable";
-  const lastSeen = health?.last_seen_seconds;
-
+  const clips = audio?.by_source[source];
+  const status = isLoading ? "Checking…" : !health ? "Unavailable"
+    : !health.healthy ? "Stale or offline" : health.source === "heartbeat" ? "Receiving samples"
+      : health.source === "pod" ? "Pod ready" : "Recent file";
   return (
     <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
-      <div className="flex items-center justify-between mb-2">
+      <div className="flex items-center justify-between gap-2 mb-2">
         <h3 className="text-sm font-semibold text-gray-200">{label}</h3>
-        <div className="flex items-center gap-2">
-          <div
-            className={`w-2.5 h-2.5 rounded-full ${
-              isLoading
-                ? "bg-gray-500 animate-pulse"
-                : healthy
-                  ? "bg-green-500 shadow-[0_0_6px_rgba(34,197,94,0.6)]"
-                  : "bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.6)]"
-            }`}
-          />
-          <span className={`text-xs font-medium ${healthy ? "text-green-400" : "text-red-400"}`}>
-            {healthy ? "ON AIR" : "OFFLINE"}
-          </span>
-        </div>
+        <span className={`text-xs ${health?.healthy ? "text-green-400" : "text-amber-300"}`}>{status}</span>
       </div>
-      <div className="text-xs text-gray-500">{statusText}</div>
-      {lastSeen != null && (
-        <div className="text-xs text-gray-500 mt-1">
-          Last seen: {relativeTime(lastSeen)}
-        </div>
-      )}
-      <div className="text-[10px] text-gray-600 mt-1 uppercase tracking-wider">{band}</div>
-    </div>
-  );
-}
-
-function HfStatusCard({
-  spotBands,
-  isLoading,
-}: {
-  spotBands: BandActivity[] | undefined;
-  isLoading: boolean;
-}) {
-  const activeBands = spotBands?.filter((b) => b.count > 0) ?? [];
-  const totalSpots = activeBands.reduce((s, b) => s + b.count, 0);
-
-  return (
-    <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
-      <div className="flex items-center justify-between mb-2">
-        <h3 className="text-sm font-semibold text-gray-200">HF Bands</h3>
-        <div className="flex items-center gap-2">
-          <div
-            className={`w-2.5 h-2.5 rounded-full ${
-              isLoading
-                ? "bg-gray-500 animate-pulse"
-                : activeBands.length > 0
-                  ? "bg-green-500 shadow-[0_0_6px_rgba(34,197,94,0.6)]"
-                  : "bg-yellow-500 shadow-[0_0_6px_rgba(234,179,8,0.6)]"
-            }`}
-          />
-          <span className={`text-xs font-medium ${activeBands.length > 0 ? "text-green-400" : "text-yellow-400"}`}>
-            {activeBands.length > 0 ? `${activeBands.length} OPEN` : "QUIET"}
-          </span>
-        </div>
+      <div className="text-xs text-gray-300">
+        {audio ? `Today · ${clips?.voice ?? 0} voice · ${clips?.cw ?? 0} CW${clips?.weather ? ` · ${clips.weather} weather` : ""}` : "Today · —"}
       </div>
-      <div className="text-xs text-gray-500">
-        {isLoading
-          ? "Checking propagation..."
-          : `${totalSpots} spots in last hour`}
-      </div>
-      {activeBands.length > 0 && (
-        <div className="flex flex-wrap gap-1 mt-2">
-          {activeBands.slice(0, 8).map((b) => (
-            <span
-              key={`${b.band}-${b.mode}`}
-              className="text-[10px] px-1.5 py-0.5 rounded bg-green-900/50 text-green-300 font-mono"
-            >
-              {b.band}
-            </span>
-          ))}
-        </div>
-      )}
-      <div className="text-[10px] text-gray-600 mt-1 uppercase tracking-wider">
-        FT8 / WSPR Propagation
+      <div className="text-[11px] text-gray-400 mt-1">{band}
+        {health?.last_seen_seconds != null && ` · Seen ${relativeTime(health.last_seen_seconds)}`}
       </div>
     </div>
   );
@@ -236,7 +161,7 @@ function useVoiceUpdates() {
   return connected;
 }
 
-function LiveActivityFeed({ recordings, isLoading, connected }: { recordings: Recording[]; isLoading: boolean; connected: boolean }) {
+function LiveActivityFeed({ recordings, isLoading, connected, empty }: { recordings: Recording[]; isLoading: boolean; connected: boolean; empty: string }) {
   if (isLoading && recordings.length === 0) {
     return (
       <div className="space-y-2">
@@ -248,7 +173,7 @@ function LiveActivityFeed({ recordings, isLoading, connected }: { recordings: Re
   }
 
   if (recordings.length === 0) {
-    return <div className="text-gray-500 text-sm py-4">No recent recordings</div>;
+    return <div className="text-gray-400 text-sm py-4">{empty}</div>;
   }
 
   return (
@@ -276,13 +201,12 @@ function LiveActivityFeed({ recordings, isLoading, connected }: { recordings: Re
               </span>
               <SignalBadge db={rec.signal_db ?? null} />
             </div>
-            <div className="text-[11px] text-gray-500 truncate">
-              {rec.has_transcript ? "Transcript ready" :
-                rec.transcript_status === "pending" ? "Transcription pending" : "Audio only"}
-              {!!rec.callsign_tags?.length && ` · ${rec.callsign_tags.join(", ")}`}
+            <div className="mt-1 line-clamp-3 break-words text-xs text-gray-300">
+              {rec.has_transcript ? (rec.transcript_preview ?? "Read transcript") :
+                rec.transcript_status === "pending" ? "Transcription pending" : rec.transcript_reason ?? "Audio only"}
             </div>
           </div>
-          <div className="shrink-0 text-right">
+          <div className="max-w-28 shrink-0 text-right">
             <div className="text-[11px] text-gray-400 font-mono">
               {formatDateTime(rec.timestamp)}
             </div>
@@ -645,7 +569,7 @@ function ActivityHeatmap({
   days: number;
   onChangeDays: (d: number) => void;
 }) {
-  const { data: heatmapData, isLoading } = useQuery({
+  const { data: heatmapData, isLoading, isError } = useQuery({
     queryKey: ["activity-heatmap", days],
     queryFn: () => getActivityHeatmap(days),
     staleTime: 5 * 60 * 1000,
@@ -678,6 +602,8 @@ function ActivityHeatmap({
         <div className="h-40 flex items-center justify-center text-gray-500 text-sm">
           Loading heatmap...
         </div>
+      ) : isError ? (
+        <p role="alert" className="text-amber-300 text-sm">Frequency history unavailable.</p>
       ) : !heatmapData || heatmapData.series.length === 0 ? (
         <div className="text-gray-500 text-sm py-4">No frequency activity data</div>
       ) : (
@@ -766,11 +692,25 @@ function ActivityHeatmap({
 function DashboardPage() {
   const [heatmapDays, setHeatmapDays] = useState(7);
 
-  // Overall stats
-  const { data: stats, isLoading: statsLoading } = useQuery({
+  const [feed, setFeed] = useState<"voice" | "cw" | "text">("voice");
+  const [showHistory, setShowHistory] = useState(false);
+  const recent = useQuery({
+    queryKey: ["recent-recordings", TZ],
+    queryFn: ({ signal }) => getRecentAudio(TZ, signal),
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: true,
+  });
+  const audio = recent.data;
+  const latestText = audio?.feeds.text.find((item) => item.mode === feed);
+  const todayLink = audio ? `/browse?audio=1&day=${audio.date}` : "/browse?audio=1";
+
+  // Archive queries can be costly. Only fetch them when the panel is open.
+  const { data: stats, isLoading: statsLoading, isError: statsError } = useQuery({
+    enabled: showHistory,
     queryKey: ["stats"],
     queryFn: getStats,
-    refetchInterval: 60_000,
+    retry: false,
+    staleTime: 300_000,
   });
 
   // Band health
@@ -788,10 +728,10 @@ function DashboardPage() {
     refetchInterval: 60_000,
   });
 
-  // HF spot bands (1 hour)
-  const { data: spotBandsData, isLoading: spotBandsLoading } = useQuery({
-    queryKey: ["spot-bands-1h"],
-    queryFn: () => getSpotBands(1),
+  const { data: healthHf, isLoading: healthHfLoading } = useQuery({
+    queryKey: ["sdr-health", "hf-rtl"],
+    queryFn: () => getSdrHealth("hf-rtl"),
+    staleTime: 30_000,
     refetchInterval: 60_000,
   });
 
@@ -809,13 +749,6 @@ function DashboardPage() {
     staleTime: 60_000,
   });
 
-  // New audio arrives by SSE. Refresh to pick up late transcription results.
-  const { data: recentData, isLoading: recentLoading } = useQuery({
-    queryKey: ["recent-recordings"],
-    queryFn: ({ signal }) => browseFiles({ limit: 15, page: 1, mode: "voice" }, signal),
-    refetchInterval: 30_000,
-  });
-
   const sseConnected = useVoiceUpdates();
 
   // APRS stations (1 hour)
@@ -825,20 +758,8 @@ function DashboardPage() {
     staleTime: 30_000,
   });
 
-  // Today's recording count from daily_last_30
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const recordingsToday =
-    stats?.daily_last_30.find((d) => d.date === todayStr)?.count ?? 0;
-
-  // Matched repeaters today -- use matched_to_repeater from stats as a proxy
-  const matchedRepeaters = stats?.matched_to_repeater ?? 0;
-  const totalRepeaters = stats?.total_repeaters_known ?? 0;
-
-  // APRS station count
-  const aprsStationCount = aprsData?.stations?.length ?? 0;
-
-  // Spot count today
-  const spotsToday = spotStats24h?.total_spots ?? 0;
+  const aprsStationCount = aprsData?.stations?.length ?? "—";
+  const spotsToday = spotStats24h?.total_spots ?? "—";
 
   return (
     <div>
@@ -852,6 +773,7 @@ function DashboardPage() {
         </div>
         <div className="text-xs text-gray-600 font-mono">
           {new Date().toLocaleDateString("en-US", {
+            timeZone: TZ,
             weekday: "short",
             month: "short",
             day: "numeric",
@@ -863,19 +785,27 @@ function DashboardPage() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
         <BandStatusCard
           label="2m VHF"
-          band="144 - 148 MHz"
+          band="144–148 MHz"
+          source="airspy-2m"
+          audio={recent.isError ? undefined : audio}
           health={health2m}
           isLoading={health2mLoading}
         />
         <BandStatusCard
-          label="70cm UHF"
-          band="420 - 450 MHz"
+          label="VHF / UHF scanner"
+          band="Swept coverage"
+          source="rtl-70cm"
+          audio={recent.isError ? undefined : audio}
           health={health70cm}
           isLoading={health70cmLoading}
         />
-        <HfStatusCard
-          spotBands={spotBandsData?.bands}
-          isLoading={spotBandsLoading}
+        <BandStatusCard
+          label="HF / 6 m scanner"
+          band="Swept coverage"
+          source="rtl-hf"
+          audio={recent.isError ? undefined : audio}
+          health={healthHf}
+          isLoading={healthHfLoading}
         />
       </div>
 
@@ -886,29 +816,45 @@ function DashboardPage() {
           <div className="flex items-center justify-between px-4 pt-4 pb-2">
             <div>
               <h2 className="text-sm font-semibold text-gray-200">
-                Live Voice Activity
+                Recordings &amp; transcripts
               </h2>
-              <p className="text-[10px] text-gray-500">Audio and transcripts · <Link to="/weather" className="text-green-500 hover:text-green-400">Weather &amp; warnings</Link> · <Link to="/browse" className="text-green-500 hover:text-green-400">Browse</Link></p>
+              <p className="text-xs text-gray-400 mt-1">Last 24 hours{audio && ` · Updated ${formatTime(audio.as_of)}`}</p>
             </div>
-            <div className="flex items-center gap-2">
-              <div className={`w-1.5 h-1.5 rounded-full ${sseConnected ? "bg-green-500 animate-pulse" : "bg-yellow-500"}`} />
-              <span className="text-[10px] text-gray-500">{sseConnected ? "Live" : "Connecting..."}</span>
+            <span className="text-xs text-gray-400">{recent.isError ? "Offline" : sseConnected ? "Live" : "Auto-refresh"}</span>
+          </div>
+          <div className="flex flex-wrap gap-1 px-3 pb-2">
+            {(["voice", "cw", "text"] as const).map((tab) => (
+              <button key={tab} type="button" aria-pressed={feed === tab} onClick={() => setFeed(tab)}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium ${feed === tab ? "bg-gray-600 text-white" : "text-gray-300 hover:bg-gray-700"}`}>
+                {{ voice: "Voice", cw: "CW", text: "With text" }[tab]}
+              </button>
+            ))}
+          </div>
+          {recent.isError && (
+            <div role="alert" className="px-4 py-2 text-sm text-amber-300">
+              {audio ? "Refresh failed. Showing the last available clips." : "Recording data unavailable."}
+              <button className="ml-2 underline" onClick={() => void recent.refetch()}>Retry</button>
             </div>
-          </div>
-          <div className="px-2 pb-3 max-h-[480px] overflow-y-auto">
-            <LiveActivityFeed
-              recordings={recentData?.items ?? []}
-              isLoading={recentLoading}
-              connected={sseConnected}
-            />
-          </div>
-          <div className="border-t border-gray-700 px-4 py-2">
-            <Link
-              to="/browse"
-              className="text-xs text-green-400 hover:text-green-300"
-            >
-              View all recordings &rarr;
+          )}
+          {feed !== "text" && latestText && (
+            <Link to={`/player/${latestText.id}`} className="block mx-3 mb-2 rounded-md border border-green-800 bg-green-950/30 p-3 hover:border-green-500">
+              <div className="text-xs text-green-400">Recent transcript · {latestText.frequency_label || formatFrequency(latestText.frequency_hz)} · {formatDateTime(latestText.timestamp)}</div>
+              <p className="mt-1 line-clamp-3 break-words text-sm text-gray-100">{latestText.transcript_preview}</p>
             </Link>
+          )}
+          {feed === "text" && <p className="px-4 pb-1 text-xs text-gray-400">Weather broadcasts appear after other transcripts.</p>}
+          <div className="px-2 pb-3 max-h-[400px] overflow-y-auto">
+            {(audio || recent.isPending) && <LiveActivityFeed
+              recordings={audio?.feeds[feed] ?? []}
+              isLoading={recent.isPending}
+              connected={sseConnected}
+              empty={feed === "text" ? "No readable transcripts in the last 24 hours." : `No ${feed === "cw" ? "CW" : "voice"} clips in the last 24 hours.`}
+            />}
+          </div>
+          <div className="flex justify-between border-t border-gray-700 px-4 py-2 text-xs text-green-400">
+            <Link to={todayLink} className="hover:text-green-300">Today’s audio &rarr;</Link>
+            <Link to="/browse" className="hover:text-green-300">All recordings &rarr;</Link>
+            <Link to="/weather" className="hover:text-green-300">Weather &amp; warnings</Link>
           </div>
         </div>
 
@@ -938,22 +884,22 @@ function DashboardPage() {
       {/* ── Section 3: Quick Stats Row ──────────────────────────────── */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <QuickStatCard
-          icon={statsLoading ? "..." : "\u{1F4FB}"}
+          icon="📻"
           label="Recordings Today"
-          value={recordingsToday.toLocaleString()}
-          sub={stats ? `${stats.total_recordings.toLocaleString()} total` : undefined}
-          linkTo="/browse"
+          value={audio && !recent.isError ? audio.total.toLocaleString() : "—"}
+          sub={recent.isError ? "Unavailable" : audio ? `${(audio.by_mode.voice ?? 0) - audio.weather} voice · ${audio.by_mode.cw ?? 0} CW · ${audio.weather} weather` : "Loading…"}
+          linkTo={todayLink}
         />
         <QuickStatCard
-          icon={statsLoading ? "..." : "\u{1F4E1}"}
+          icon="📡"
           label="APRS Stations"
           value={aprsStationCount}
           sub="Active in last hour"
           linkTo="/aprs"
         />
         <QuickStatCard
-          icon={statsLoading ? "..." : "\u{26A1}"}
-          label="FT8/WSPR Spots Today"
+          icon="⚡"
+          label="FT8/WSPR Spots · 24h"
           value={spotsToday.toLocaleString()}
           sub={
             spotStats24h
@@ -963,81 +909,89 @@ function DashboardPage() {
           linkTo="/spots"
         />
         <QuickStatCard
-          icon={statsLoading ? "..." : "\u{1F4F6}"}
-          label="Known Repeaters"
-          value={matchedRepeaters.toLocaleString()}
-          sub={`of ${totalRepeaters.toLocaleString()} matched to recordings`}
-          linkTo="/repeaters"
+          icon="🎧"
+          label="Awaiting Decode Today"
+          value={audio && !recent.isError ? audio.pending.toLocaleString() : "—"}
+          sub={recent.isError ? "Unavailable" : "Voice and CW clips"}
+          linkTo={`${todayLink}&pending=1`}
         />
       </div>
 
-      {/* ── Section 4: Mode Breakdown + Top Frequencies ─────────────── */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-        {/* Mode breakdown */}
-        <div className="bg-gray-800 rounded-lg border border-gray-700 p-4">
-          <h2 className="text-sm font-semibold text-gray-200 mb-3">
-            Recordings by Mode
-          </h2>
-          {stats ? (
-            <div className="space-y-2">
-              {Object.entries(stats.by_mode)
-                .sort(([, a], [, b]) => b - a)
-                .map(([mode, count]) => {
-                  const pct =
-                    stats.total_recordings > 0
-                      ? Math.round((count / stats.total_recordings) * 100)
-                      : 0;
-                  const barColor =
-                    ({
-                      voice: "bg-blue-600",
-                      cw: "bg-yellow-600",
-                      aprs: "bg-green-600",
-                      hfdl: "bg-cyan-600",
-                      acars: "bg-cyan-500",
-                      vdl2: "bg-cyan-700",
-                      pager: "bg-red-600",
-                      eas: "bg-red-500",
-                      sstv: "bg-purple-600",
-                    } as Record<string, string>)[mode] ?? "bg-gray-600";
-                  return (
-                    <div key={mode} className="flex items-center gap-2 text-xs">
-                      <span className="w-14 uppercase font-semibold text-gray-300">
-                        {mode}
-                      </span>
-                      <div className="flex-1 bg-gray-700/50 rounded h-2.5">
-                        <div
-                          className={`${barColor} h-2.5 rounded transition-all`}
-                          style={{
-                            width: `${Math.max(pct, 1)}%`,
-                          }}
-                        />
+      <button type="button" aria-expanded={showHistory} onClick={() => setShowHistory(!showHistory)}
+        className="mb-4 text-sm text-green-400 hover:text-green-300">
+        {showHistory ? "Hide" : "Show"} archive statistics and frequency history
+      </button>
+      {showHistory && <>
+        {statsError && <p role="alert" className="mb-4 text-amber-300">Archive statistics unavailable.</p>}
+        {statsLoading && <p role="status" className="mb-4 text-gray-400">Loading archive statistics…</p>}
+        {stats && <>
+          <p className="mb-3 text-sm text-gray-300">
+            {stats.total_recordings.toLocaleString()} archive entries · {stats.matched_to_repeater.toLocaleString()} matched to repeaters · {" "}
+            <Link className="text-green-400" to="/repeaters">{stats.total_repeaters_known.toLocaleString()} known repeaters</Link>
+          </p>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+            {/* Mode breakdown */}
+            <div className="bg-gray-800 rounded-lg border border-gray-700 p-4">
+              <h2 className="text-sm font-semibold text-gray-200 mb-3">
+                Recordings by Mode
+              </h2>
+              <div className="space-y-2">
+                {Object.entries(stats.by_mode)
+                  .sort(([, a], [, b]) => b - a)
+                  .map(([mode, count]) => {
+                    const pct =
+                      stats.total_recordings > 0
+                        ? Math.round((count / stats.total_recordings) * 100)
+                        : 0;
+                    const barColor =
+                      ({
+                        voice: "bg-blue-600",
+                        cw: "bg-yellow-600",
+                        aprs: "bg-green-600",
+                        hfdl: "bg-cyan-600",
+                        acars: "bg-cyan-500",
+                        vdl2: "bg-cyan-700",
+                        pager: "bg-red-600",
+                        eas: "bg-red-500",
+                        sstv: "bg-purple-600",
+                      } as Record<string, string>)[mode] ?? "bg-gray-600";
+                    return (
+                      <div key={mode} className="flex items-center gap-2 text-xs">
+                        <span className="w-14 uppercase font-semibold text-gray-300">
+                          {mode}
+                        </span>
+                        <div className="flex-1 bg-gray-700/50 rounded h-2.5">
+                          <div
+                            className={`${barColor} h-2.5 rounded transition-all`}
+                            style={{
+                              width: `${Math.max(pct, 1)}%`,
+                            }}
+                          />
+                        </div>
+                        <span className="w-14 text-right text-gray-400 font-mono">
+                          {count.toLocaleString()}
+                        </span>
+                        <span className="w-10 text-right text-gray-600 text-[10px]">
+                          {pct}%
+                        </span>
                       </div>
-                      <span className="w-14 text-right text-gray-400 font-mono">
-                        {count.toLocaleString()}
-                      </span>
-                      <span className="w-10 text-right text-gray-600 text-[10px]">
-                        {pct}%
-                      </span>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+              </div>
             </div>
-          ) : (
-            <div className="text-gray-500 text-sm">Loading...</div>
-          )}
-        </div>
 
-        {/* Top frequencies */}
-        <div className="bg-gray-800 rounded-lg border border-gray-700 p-4">
-          <h2 className="text-sm font-semibold text-gray-200 mb-3">
-            Frequency Mix
-          </h2>
-          <FrequencyMixPanel stats={stats} />
-        </div>
-      </div>
+            {/* Top frequencies */}
+            <div className="bg-gray-800 rounded-lg border border-gray-700 p-4">
+              <h2 className="text-sm font-semibold text-gray-200 mb-3">
+                Frequency Mix
+              </h2>
+              <FrequencyMixPanel stats={stats} />
+            </div>
+          </div>
 
-      {/* ── Section 5: Activity Heatmap ─────────────────────────────── */}
-      <ActivityHeatmap days={heatmapDays} onChangeDays={setHeatmapDays} />
+        </>}
+        <ActivityHeatmap days={heatmapDays} onChangeDays={setHeatmapDays} />
+      </>}
     </div>
   );
 }
