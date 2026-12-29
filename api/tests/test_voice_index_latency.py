@@ -15,6 +15,38 @@ from sqlalchemy.orm import Session
 from app.services import indexer
 
 
+def test_catch_up_keeps_a_turn_for_live_audio_and_older_retries():
+    waiting = {"old_100.wav": 1, "retry_300.wav": 2, "old_200.wav": 1, "gone.wav": 1}
+    names = ["live_410.wav", "old_100.wav", "old_200.wav", "live_420.wav", "retry_300.wav"]
+    assert indexer._ordered_wavs(names, waiting) == [
+        "old_200.wav", "live_420.wav", "old_100.wav", "live_410.wav", "retry_300.wav",
+    ]
+    waiting.update({"live_410.wav": 3, "live_420.wav": 3})
+    assert indexer._ordered_wavs(names, waiting) == [
+        "old_200.wav", "live_420.wav", "old_100.wav", "live_410.wav", "retry_300.wav",
+    ]
+    assert indexer._ordered_wavs(names, {}) == [
+        "live_420.wav", "live_410.wav", "retry_300.wav", "old_200.wav", "old_100.wav",
+    ]
+
+
+def test_compiled_tone_filter_matches_scalar_recurrence():
+    import numpy as np
+
+    rng = np.random.default_rng(25)
+    for rate in (8000, 44100, 48000):
+        size = int(rate * 0.04)
+        chunk = rng.normal(0, 0.3, size).astype(np.float32)
+        for freq in indexer._DTMF_ROWS + indexer._DTMF_COLS:
+            k = int(0.5 + size * freq / rate)
+            coeff = 2 * np.cos(2 * np.pi * k / size)
+            a = b = 0.0
+            for x in chunk:
+                a, b = b, float(x) + coeff * b - a
+            expected = a**2 + b**2 - coeff * a * b
+            np.testing.assert_allclose(indexer._goertzel_power(chunk, freq, rate), expected, rtol=1e-9)
+
+
 def test_stalled_cw_listing_does_not_block_recent_voice_or_spawn_more_reads(tmp_path, monkeypatch):
     # SQLite needs local placeholder types for the PostgreSQL-only columns.
     table = indexer.Recording.__table__.to_metadata(MetaData())
