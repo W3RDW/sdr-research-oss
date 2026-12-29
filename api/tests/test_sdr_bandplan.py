@@ -93,8 +93,8 @@ def test_frequency_range_parser_accepts_mhz_shorthand():
 
 def test_calling_channel_sidebands_share_one_slot_without_moving_neighbors():
     tune = bandplan.fm_recording_frequency
-    bands = ((29_500_000, 29_700_000), (51_000_000, 54_000_000))
-    for channel in (29_600_000, 52_525_000):
+    bands = ((29_500_000, 29_700_000), (51_000_000, 54_000_000), (146_000_000, 148_000_000))
+    for channel in (29_600_000, 52_525_000, 146_520_000):
         # Successive peaks of one modulated test carrier, strongest first.
         targets = set()
         for offset in (1689, -6807, 7695, 0, -10000, 10000):
@@ -104,7 +104,10 @@ def test_calling_channel_sidebands_share_one_slot_without_moving_neighbors():
             assert tune(channel + offset, bands, targets) == channel + offset
         # A lone off-channel signal must not be mistaken for a sideband.
         assert tune(channel + 7695, bands, set()) == channel + 7695
-    assert tune(146_521_689, _default_fm(), set()) == 146_521_689
+    # Strongest and secondary peaks from a 6 MS/s synthetic FM fixture.
+    first = tune(146_521_667, _default_fm(), set())
+    assert first == tune(146_513_977, _default_fm(), {first}) == 146_520_000
+    assert tune(146_941_689, _default_fm(), set()) == 146_941_689
 
 
 def test_calling_channel_requires_peak_and_center_in_the_same_enabled_range():

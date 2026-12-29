@@ -95,7 +95,7 @@ def fm_recording_frequency(
     for low, high in bands:
         if low <= peak <= high:
             allowed = True
-            for channel in (29_600_000, 52_525_000):
+            for channel in (29_600_000, 52_525_000, 146_520_000):
                 radius = 10_000 if channel in stronger else 5_000
                 if low <= channel <= high and abs(peak - channel) <= radius:
                     return channel

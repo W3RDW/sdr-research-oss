@@ -61,3 +61,31 @@ def test_bad_handshake_is_rejected(rtl_source):
     peer.sendall(struct.pack(">4sII", b"NOPE", 6, 29))
     with pytest.raises(RuntimeError, match="Unsupported RTL TCP header"):
         cls("test", 1234)
+
+
+def test_handshake_uses_one_deadline_then_restores_short_stream_timeout(rtl_source, monkeypatch):
+    from unittest.mock import Mock
+
+    cls, _ = rtl_source
+    sock = Mock()
+    sock.recv.side_effect = [b"RTL0", struct.pack(">II", 6, 29)]
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **kw: sock)
+    clock = SimpleNamespace(monotonic=Mock(side_effect=[0, 0, 3]))
+    monkeypatch.setitem(cls.__init__.__globals__, "time", clock)
+    cls("test", 1234)
+    assert [c.args[0] for c in sock.settimeout.call_args_list] == [10, 7, 1]
+
+
+def test_partial_header_cannot_hold_receiver_open(rtl_source, monkeypatch):
+    from unittest.mock import Mock
+
+    cls, _ = rtl_source
+    sock = Mock()
+    sock.recv.return_value = b"R"
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **kw: sock)
+    clock = SimpleNamespace(monotonic=Mock(side_effect=[0, 0, 11]))
+    monkeypatch.setitem(cls.__init__.__globals__, "time", clock)
+    with pytest.raises(TimeoutError, match="handshake"):
+        cls("test", 1234)
+    sock.close.assert_called_once()
+    sock.sendall.assert_not_called()

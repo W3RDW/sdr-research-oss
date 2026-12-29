@@ -72,3 +72,20 @@ def test_watchdog_exits_process_and_removes_stale_heartbeat(tmp_path):
     assert result.returncode == 1
     assert "exiting for receiver restart" in result.stdout
     assert not heartbeat.exists()
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_flowgraph_end_finalizes_recorders_after_scheduler_stops(interrupted):
+    from unittest.mock import call
+
+    path = Path(__file__).resolve().parents[2] / "decoders/unified-sdr/unified_sdr.py"
+    node = next(n for n in ast.parse(path.read_text()).body
+                if isinstance(n, ast.FunctionDef) and n.name == "wait_for_capture")
+    scope = {}
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), scope)
+    tb = Mock()
+    if interrupted:
+        tb.wait.side_effect = [KeyboardInterrupt, None]
+    scope["wait_for_capture"](tb)
+    expected = [call.wait(), call.stop(), call.wait()] if interrupted else [call.wait()]
+    assert tb.mock_calls == [*expected, call.close_all_recordings()]

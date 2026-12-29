@@ -3,6 +3,7 @@
 import socket
 import struct
 import threading
+import time
 
 import numpy as np
 from gnuradio import gr
@@ -16,16 +17,23 @@ class RTLTCPSource(gr.sync_block):
     def __init__(self, host, port):
         gr.sync_block.__init__(self, name="RTL TCP", in_sig=None, out_sig=[np.complex64])
         self._socket = socket.create_connection((host, port), timeout=10)
-        self._socket.settimeout(1)
         self._command_lock = threading.Lock()
         self._pending = b""
         try:
+            # A reconnect can queue behind cleanup of the previous rtl_tcp
+            # client. Bound the whole header separately from streaming reads.
+            deadline = time.monotonic() + 10
             header = b""
             while len(header) < 12:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("RTL TCP handshake timed out")
+                self._socket.settimeout(remaining)
                 chunk = self._socket.recv(12 - len(header))
                 if not chunk:
                     raise ConnectionError("RTL TCP disconnected during handshake")
                 header += chunk
+            self._socket.settimeout(1)
             magic, self.tuner_type, gains = struct.unpack(">4sII", header)
             if magic != b"RTL0" or self.tuner_type not in (5, 6) or gains != len(self.GAIN_TENTHS):
                 raise RuntimeError(f"Unsupported RTL TCP header: {magic!r}, tuner={self.tuner_type}, gains={gains}")
@@ -65,9 +73,11 @@ class RTLTCPSource(gr.sync_block):
             data = self._socket.recv(len(output) * 2 - len(self._pending))
         except socket.timeout:
             return 0
-        except OSError:
+        except OSError as exc:
+            print(f"[RTL TCP] Read failed: {type(exc).__name__}", flush=True)
             return -1
         if not data:
+            print("[RTL TCP] Stream closed by peer", flush=True)
             return -1
         data = self._pending + data
         count = len(data) // 2
