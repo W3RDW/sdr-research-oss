@@ -4,7 +4,6 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import {
   getFile,
   getStreamUrl,
-  getWaveform,
   browseFiles,
   Recording,
 } from "../api/client";
@@ -184,12 +183,10 @@ function RecordingPicker({
 /** One side of the comparison */
 function ComparePanel({
   recording,
-  waveformData,
   label,
   onSwap,
 }: {
   recording: Recording;
-  waveformData: { peaks: [number, number][]; duration: number } | undefined;
   label: string;
   onSwap?: () => void;
 }) {
@@ -257,13 +254,13 @@ function ComparePanel({
 
       {/* Player */}
       <div className="bg-gray-900 rounded-lg p-3 mb-3">
-        <AudioPlayer
-          src={getStreamUrl(recording.id)}
-          recordingId={recording.id}
-          onTimeUpdate={setCurrentTime}
-          peaks={waveformData?.peaks}
-          audioDuration={waveformData?.duration}
-        />
+        {recording.has_audio ? (
+          <AudioPlayer
+            src={getStreamUrl(recording.id)}
+            cw={recording.mode === "cw"}
+            onTimeUpdate={setCurrentTime}
+          />
+        ) : <p className="text-sm text-gray-400">No audio attached</p>}
       </div>
 
       {/* Transcript excerpt */}
@@ -333,6 +330,7 @@ function ComparePage() {
   } = useQuery({
     queryKey: ["file", leftId],
     queryFn: () => getFile(Number(leftId)),
+    refetchInterval: (query) => query.state.data?.transcript_status === "pending" ? 15_000 : false,
     enabled: !!leftId,
   });
 
@@ -344,22 +342,8 @@ function ComparePage() {
   } = useQuery({
     queryKey: ["file", rightId],
     queryFn: () => getFile(Number(rightId)),
+    refetchInterval: (query) => query.state.data?.transcript_status === "pending" ? 15_000 : false,
     enabled: !!rightId,
-  });
-
-  // Waveforms
-  const { data: leftWaveform } = useQuery({
-    queryKey: ["waveform", leftId],
-    queryFn: () => getWaveform(Number(leftId)),
-    enabled: !!leftId,
-    staleTime: 10 * 60 * 1000,
-  });
-
-  const { data: rightWaveform } = useQuery({
-    queryKey: ["waveform", rightId],
-    queryFn: () => getWaveform(Number(rightId)),
-    enabled: !!rightId,
-    staleTime: 10 * 60 * 1000,
   });
 
   const openPicker = useCallback(
@@ -463,7 +447,6 @@ function ComparePage() {
         {leftRecording ? (
           <ComparePanel
             recording={leftRecording}
-            waveformData={leftWaveform}
             label="A"
             onSwap={rightRecording ? handleSwap : undefined}
           />
@@ -488,7 +471,6 @@ function ComparePage() {
         {rightRecording ? (
           <ComparePanel
             recording={rightRecording}
-            waveformData={rightWaveform}
             label="B"
           />
         ) : (

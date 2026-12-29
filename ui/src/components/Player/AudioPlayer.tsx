@@ -1,20 +1,89 @@
 import { useEffect, useRef, useState } from "react";
+import { fetchPlayback, type Playback } from "./playback";
 import WaveSurfer from "wavesurfer.js";
 import SpectrogramPlugin from "wavesurfer.js/dist/plugins/spectrogram";
 
 interface AudioPlayerProps {
   src: string;
-  recordingId: number;
+  cw: boolean;
   onTimeUpdate?: (time: number) => void;
-  peaks?: [number, number][];
-  audioDuration?: number;
   showSpectrogram?: boolean;
 }
 
 const SPEEDS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 const LOAD_TIMEOUT_MS = 30_000;
 
-function AudioPlayer({ src, recordingId, onTimeUpdate, peaks, audioDuration, showSpectrogram }: AudioPlayerProps) {
+function AudioPlayer(props: AudioPlayerProps) {
+  const [attempt, setAttempt] = useState(0);
+  // A retry or navigation owns a fresh request, timeout and player.
+  return <Clip key={`${props.src}-${props.cw}-${attempt}`} {...props} retry={() => setAttempt(n => n + 1)} />;
+}
+
+function Clip({ src, cw, retry, onTimeUpdate, showSpectrogram }: AudioPlayerProps & { retry: () => void }) {
+  const [audio, setAudio] = useState<Playback>();
+  const [tone, setTone] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const request = new AbortController();
+    const timeout = setTimeout(() => {
+      request.abort();
+      setError("Audio loading timed out. The file may be unavailable.");
+    }, LOAD_TIMEOUT_MS);
+    fetchPlayback(src, cw, request.signal).then(
+      (result) => { if (!request.signal.aborted) setAudio(result); },
+      (reason) => { if (!request.signal.aborted) setError(String(reason)); },
+    ).finally(() => clearTimeout(timeout));
+
+    return () => {
+      clearTimeout(timeout);
+      request.abort();
+    };
+  }, [src, cw]);
+
+  if (error) {
+    return (
+      <div role="alert" className="text-red-300 bg-red-900/50 border border-red-700 rounded p-3 flex flex-wrap items-center gap-3">
+        <span className="flex-1 text-sm">{error}</span>
+        <button onClick={retry} className="px-3 py-1 bg-red-700 hover:bg-red-600 rounded text-sm text-white">
+          Retry
+        </button>
+        <a href={src} download className="px-3 py-1 bg-gray-700 hover:bg-gray-600 rounded text-sm text-white">
+          Download
+        </a>
+      </div>
+    );
+  }
+  if (!audio) return <div role="status" className="text-gray-400 text-sm">Loading audio…</div>;
+
+  return (
+    <>
+      {audio.tone && (
+        <div className="mb-3 text-sm">
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked={tone} onChange={e => setTone(e.target.checked)} />
+            Listen with a 700 Hz CW tone
+          </label>
+          <p className="text-xs text-gray-400">The original stores signal strength and may sound silent. This tone follows the recorded level, including noise. Downloads stay unchanged.</p>
+        </div>
+      )}
+      <PlaybackControls
+        key={String(tone)}
+        blob={tone && audio.tone ? audio.tone : audio.original}
+        onTimeUpdate={onTimeUpdate}
+        showSpectrogram={showSpectrogram}
+        onError={setError}
+      />
+    </>
+  );
+}
+
+function PlaybackControls({ blob, onTimeUpdate, showSpectrogram, onError }: {
+  blob: Blob;
+  onTimeUpdate?: (time: number) => void;
+  showSpectrogram?: boolean;
+  onError: (message: string) => void;
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
   const spectrogramRef = useRef<HTMLDivElement>(null);
   const wavesurferRef = useRef<WaveSurfer | null>(null);
@@ -27,7 +96,6 @@ function AudioPlayer({ src, recordingId, onTimeUpdate, peaks, audioDuration, sho
   const [duration, setDuration] = useState(0);
   const [isReady, setIsReady] = useState(false);
   const [speed, setSpeed] = useState(1.0);
-  const [error, setError] = useState<string | null>(null);
 
   // Register / destroy the spectrogram plugin when the toggle changes
   useEffect(() => {
@@ -62,25 +130,11 @@ function AudioPlayer({ src, recordingId, onTimeUpdate, peaks, audioDuration, sho
     }
   }, [showSpectrogram, isReady]);
 
-  // Late-arriving props (the waveform peaks resolve from their own query
-  // after the audio fetch has started) must NOT re-create the player: the
-  // teardown aborts the in-flight audio fetch and surfaces
-  // "AbortError: signal is aborted without reason" to the user.
-  const peaksRef = useRef(peaks);
-  peaksRef.current = peaks;
-  const audioDurationRef = useRef(audioDuration);
-  audioDurationRef.current = audioDuration;
-
   useEffect(() => {
     if (!containerRef.current) return;
-
     let disposed = false;
-    setError(null);
-    setIsReady(false);
-    spectrogramPluginRef.current = null;
-    const peaks = peaksRef.current;
-    const audioDuration = audioDurationRef.current;
-
+    onTimeUpdateRef.current?.(0);
+    // WaveSurfer derives both plots from the same local blob used for playback.
     const wavesurfer = WaveSurfer.create({
       container: containerRef.current,
       waveColor: "#4ade80",
@@ -91,38 +145,21 @@ function AudioPlayer({ src, recordingId, onTimeUpdate, peaks, audioDuration, sho
       barRadius: 2,
       height: 100,
       normalize: true,
-      backend: "WebAudio",
     });
 
-    // Load timeout — if audio doesn't load within 30s, show error
     const timeout = setTimeout(() => {
-      if (disposed) return;
-      if (!wavesurferRef.current || wavesurfer.getDuration() === 0) {
-        setError("Audio loading timed out. The file may be unavailable.");
-      }
+      if (!disposed) onError("Audio decoding timed out.");
     }, LOAD_TIMEOUT_MS);
 
-    // Pre-render waveform shape from peaks if available (renders instantly before audio decodes)
-    if (peaks && peaks.length > 0 && audioDuration) {
-      const flat = peaks.flatMap(([lo, hi]) => [lo, hi]);
-      wavesurfer.load(src, [flat], audioDuration);
-    } else {
-      wavesurfer.load(src);
-    }
-
     wavesurfer.on("ready", () => {
+      if (disposed) return;
       clearTimeout(timeout);
       setDuration(wavesurfer.getDuration());
       setIsReady(true);
-      setError(null);
     });
 
     wavesurfer.on("error", (err) => {
-      clearTimeout(timeout);
-      // Tearing the player down (unmount / src change) aborts its fetch;
-      // that abort is not a user-facing failure.
-      if (disposed || /abort/i.test(String(err))) return;
-      setError(`Failed to load audio: ${err}`);
+      if (!disposed) onError(`Failed to load audio: ${err.message}`);
     });
 
     wavesurfer.on("audioprocess", () => {
@@ -142,30 +179,23 @@ function AudioPlayer({ src, recordingId, onTimeUpdate, peaks, audioDuration, sho
     wavesurfer.on("finish", () => setIsPlaying(false));
 
     wavesurferRef.current = wavesurfer;
+    // WaveSurfer also emits the error event above on rejection.
+    void wavesurfer.loadBlob(blob).catch(() => {});
 
     return () => {
       disposed = true;
       clearTimeout(timeout);
       spectrogramPluginRef.current = null;
+      wavesurferRef.current = null;
       wavesurfer.destroy();
     };
-  }, [src, recordingId]);
-
-  const handleRetry = () => {
-    setError(null);
-    setIsReady(false);
-    if (wavesurferRef.current) {
-      if (peaks && peaks.length > 0 && audioDuration) {
-        const flat = peaks.flatMap(([lo, hi]) => [lo, hi]);
-        wavesurferRef.current.load(src, [flat], audioDuration);
-      } else {
-        wavesurferRef.current.load(src);
-      }
-    }
-  };
+  }, [blob, onError]);
 
   const togglePlay = () => {
-    wavesurferRef.current?.playPause();
+    const player = wavesurferRef.current;
+    player?.playPause().catch(() => {
+      if (player === wavesurferRef.current) onError("Playback failed. Try again or download the original.");
+    });
   };
 
   const skip = (seconds: number) => {
@@ -204,29 +234,8 @@ function AudioPlayer({ src, recordingId, onTimeUpdate, peaks, audioDuration, sho
         }`}
       />
 
-      {error && (
-        <div className="bg-red-900/50 border border-red-700 rounded p-3 mb-4 flex items-center justify-between gap-3">
-          <span className="text-red-200 text-sm">{error}</span>
-          <div className="flex gap-2 shrink-0">
-            <button
-              onClick={handleRetry}
-              className="px-3 py-1 bg-red-700 hover:bg-red-600 rounded text-sm text-white"
-            >
-              Retry
-            </button>
-            <a
-              href={src}
-              download
-              className="px-3 py-1 bg-gray-700 hover:bg-gray-600 rounded text-sm text-white"
-            >
-              Download
-            </a>
-          </div>
-        </div>
-      )}
-
-      {!isReady && !error && (
-        <div className="text-gray-500 text-sm mb-4">Loading audio...</div>
+      {!isReady && (
+        <div role="status" className="text-gray-400 text-sm mb-4">Preparing audio…</div>
       )}
 
       <div className="flex items-center gap-4 flex-wrap">
@@ -254,6 +263,7 @@ function AudioPlayer({ src, recordingId, onTimeUpdate, peaks, audioDuration, sho
 
           <button
             onClick={togglePlay}
+            aria-label={isPlaying ? "Pause" : "Play"}
             disabled={!isReady}
             className="p-3 bg-green-600 rounded-full hover:bg-green-500 disabled:opacity-50"
           >
