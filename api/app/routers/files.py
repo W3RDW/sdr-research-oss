@@ -16,7 +16,8 @@ from ..database import get_db
 from ..models import CallsignInfo, Recording, Repeater
 from ..services.known_freqs import classify_frequency_group, frequency_group_label
 from ..services.transcript_status import (
-    CW_NO_DECODE, VOICE_NO_SPEECH, has_transcript_sql, transcript_status as _transcript_status,
+    CW_NO_DECODE, VOICE_NO_SPEECH, has_transcript_sql, recording_feed_sql, same_feed_sql,
+    transcript_status as _transcript_status, weather_voice_sql,
 )
 from ..services.tagging import extract_callsign_tags, normalize_callsign, parse_ai_tags
 from ..services.transcription import queue_retranscription, unlink_artifact
@@ -132,7 +133,12 @@ def _apply_recording_filters(
     duration_max: Optional[float] = None,
     has_transcript: Optional[bool] = None,
     transcript_pending: Optional[bool] = None,
+    weather_only: bool = False,
 ):
+    # Apply before pagination, counting and filtered deletion. SAME alerts
+    # and APRS packets on the same channels remain independent records.
+    if weather_only or not mode or mode == "voice":
+        query = query.filter(recording_feed_sql(weather_only))
     # Combining mode IN (...) with mode = ... can make PostgreSQL read
     # the whole mode index instead of the bounded (mode, timestamp) range.
     if (audio_only or transcript_pending is True) and mode not in _AUDIO_MODES:
@@ -240,13 +246,14 @@ def browse_files(
     duration_max: Optional[float] = Query(None, ge=0),
     has_transcript: Optional[bool] = None,
     transcript_pending: Optional[bool] = None,
+    weather_only: bool = False,
     include_total: bool = True,
     include_preview: bool = False,
     page: int = Query(1, ge=1),
     limit: int = Query(50, ge=1, le=500),
     db: Session = Depends(get_db),
 ):
-    """List recordings with optional filters. APRS is excluded — use the APRS tab."""
+    """List regular recordings, or only NOAA voice broadcasts with weather_only."""
     _validate_duration_bounds(duration_min, duration_max)
     if include_preview:
         response.headers["Cache-Control"] = "private, no-store"
@@ -266,6 +273,7 @@ def browse_files(
         duration_max=duration_max,
         has_transcript=has_transcript,
         transcript_pending=transcript_pending,
+        weather_only=weather_only,
     )
     query = _browse_scope(query, mode, callsign, tag, repeater)
     total = query.count() if include_total else None
@@ -334,38 +342,36 @@ def recent_audio(response: Response, tz: str = "UTC", db: Session = Depends(get_
     end = now.replace(tzinfo=None)
     start = _day_start(day, zone)
     audio = _with_audio_path(db.query(Recording)).filter(Recording.timestamp <= end)
-    weather = Recording.frequency_hz.between(162400000, 162550000)
+    weather = weather_voice_sql()
     counts = (
         audio.filter(Recording.mode.in_(_AUDIO_MODES), Recording.timestamp >= start)
         .with_entities(
             Recording.mode, Recording.source_sdr, func.count().label("total"),
-            func.count().filter(Recording.transcript.is_(None)).label("pending"),
-            func.count().filter(Recording.mode == "voice", weather).label("weather"),
+            func.count().filter(Recording.transcript.is_(None), weather.is_not(True)).label("pending"),
+            func.count().filter(weather).label("weather"),
         )
         .group_by(Recording.mode, Recording.source_sdr).all()
     )
     by_mode = {}
     by_source = {}
     for row in counts:
-        by_mode[row.mode] = by_mode.get(row.mode, 0) + row.total
+        by_mode[row.mode] = by_mode.get(row.mode, 0) + row.total - row.weather
         if row.source_sdr:
             source = by_source.setdefault(row.source_sdr, {"voice": 0, "cw": 0, "weather": 0})
             source[row.mode] += row.total - row.weather
             source["weather"] += row.weather
     # Keep yesterday's last clips visible across midnight. Separate limits
     # prevent bursts of undecodable CW from pushing voice or text off the page.
-    recent = audio.filter(Recording.timestamp >= end - timedelta(hours=24)).order_by(
+    recent = audio.filter(recording_feed_sql(), Recording.timestamp >= end - timedelta(hours=24)).order_by(
         Recording.timestamp.desc(), Recording.id.desc())
     feeds = {
         mode: [_recording_summary(r, True) for r in recent.filter(Recording.mode == mode).limit(15)]
         for mode in _AUDIO_MODES
     }
-    # Frequent weather broadcasts must not bury rarer amateur decodes.
     # Apply the same final quality check as the player before limiting results.
     candidates = recent.filter(
         Recording.mode.in_(_AUDIO_MODES), has_transcript_sql(Recording.transcript)
-    ).order_by(None).order_by(
-        func.coalesce(weather, False), Recording.timestamp.desc(), Recording.id.desc())
+    )
     feeds["text"] = []
     for r in candidates.yield_per(30):
         if _transcript_status(r) == "yes":
@@ -525,33 +531,12 @@ def get_file_neighbors(file_id: int, db: Session = Depends(get_db)):
     recording = db.query(Recording).filter(Recording.id == file_id).first()
     if not recording:
         raise HTTPException(status_code=404, detail="Recording not found")
-    ts = recording.timestamp
-    if ts:
-        prev_rec = (
-            db.query(Recording.id)
-            .filter(Recording.timestamp < ts)
-            .order_by(desc(Recording.timestamp))
-            .first()
-        )
-        next_rec = (
-            db.query(Recording.id)
-            .filter(Recording.timestamp > ts)
-            .order_by(Recording.timestamp)
-            .first()
-        )
-    else:
-        prev_rec = (
-            db.query(Recording.id)
-            .filter(Recording.id < file_id)
-            .order_by(desc(Recording.id))
-            .first()
-        )
-        next_rec = (
-            db.query(Recording.id)
-            .filter(Recording.id > file_id)
-            .order_by(Recording.id)
-            .first()
-        )
+    # Keep automatic playback within the recording's own feed.
+    column = Recording.timestamp if recording.timestamp else Recording.id
+    value = recording.timestamp or file_id
+    neighbors = db.query(Recording.id).filter(same_feed_sql(recording))
+    prev_rec = neighbors.filter(column < value).order_by(column.desc()).first()
+    next_rec = neighbors.filter(column > value).order_by(column).first()
     return {
         "prev_id": prev_rec[0] if prev_rec else None,
         "next_id": next_rec[0] if next_rec else None,
@@ -574,6 +559,7 @@ def get_related_recordings(file_id: int, db: Session = Depends(get_db)):
             db.query(Recording)
             .filter(
                 Recording.id != recording.id,
+                same_feed_sql(recording),
                 Recording.frequency_hz.between(freq_min, freq_max),
                 Recording.timestamp.between(ts_min, ts_max),
             )
@@ -990,7 +976,7 @@ def export_zip(
     db: Session = Depends(get_db),
 ):
     """Stream a ZIP archive of matching audio recordings (WAV files only)."""
-    query = db.query(Recording).filter(Recording.audio_path.isnot(None))
+    query = db.query(Recording).filter(Recording.audio_path.isnot(None), recording_feed_sql())
     if mode:
         query = query.filter(Recording.mode == mode)
     if frequency_min is not None:

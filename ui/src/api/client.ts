@@ -121,6 +121,7 @@ export async function getRecentAudio(tz: string, signal?: AbortSignal): Promise<
 }
 
 export interface BrowseParams {
+  weather_only?: boolean;
   audio_only?: boolean;
   date_tz?: string;
   include_preview?: boolean;
@@ -215,7 +216,7 @@ export async function bulkDeleteFiles(
   return data;
 }
 
-export interface BulkDeleteFilteredParams extends Omit<BrowseParams, "page" | "limit" | "include_preview"> {
+export interface BulkDeleteFilteredParams extends Omit<BrowseParams, "page" | "limit" | "include_preview" | "weather_only"> {
   expected_count?: number;
   dry_run?: boolean;
 }

@@ -1,7 +1,8 @@
 """Distinguish decoder outcomes from actual text in queries and responses."""
 
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 
+from .known_freqs import WEATHER_BANDS_HZ, is_weather_frequency_hz
 from .tagging import is_no_speech_transcript
 
 CW_NO_DECODE = "[no decodable cw]"
@@ -25,3 +26,30 @@ def transcript_status(recording):
     if recording.transcript is None and recording.mode in ("voice", "cw"):
         return "pending"
     return "no"
+
+
+def weather_voice_sql():
+    """Match only NOAA voice broadcasts, leaving SAME alerts independent."""
+    from ..models import Recording
+
+    return and_(
+        Recording.mode == "voice",
+        or_(*(Recording.frequency_hz.between(low, high) for low, high in WEATHER_BANDS_HZ)),
+    )
+
+
+def recording_feed_sql(weather_only=False):
+    """Preserve unknown frequencies in the main feed and bound archive reads."""
+    from ..models import Recording
+
+    if weather_only:
+        return and_(
+            Recording.frequency_hz.between(WEATHER_BANDS_HZ[0][0], WEATHER_BANDS_HZ[-1][1]),
+            weather_voice_sql(),
+        )
+    return weather_voice_sql().is_not(True)
+
+
+def same_feed_sql(recording):
+    """Scope playback and suggestions to the feed of the selected recording."""
+    return recording_feed_sql(recording.mode == "voice" and is_weather_frequency_hz(recording.frequency_hz))

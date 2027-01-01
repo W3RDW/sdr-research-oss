@@ -43,6 +43,7 @@ export default defineConfig({
               url.pathname.startsWith("/api/") &&
               request.method === "GET" &&
               !url.pathname.startsWith("/api/v1/files/") &&
+              !url.pathname.startsWith("/api/v1/search/") &&
               url.pathname !== "/api/v1/admin/sdr-health" &&
               !url.pathname.includes("/stream") &&
               !url.pathname.startsWith("/api/v1/events"),

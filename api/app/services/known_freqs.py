@@ -10,6 +10,19 @@ import re
 from typing import Optional
 
 
+# Match only the seven NOAA channel centers and the label lookup tolerance.
+WEATHER_BANDS_HZ = tuple(
+    (hz - 3000, hz + 3000) for hz in range(162_400_000, 162_550_001, 25_000)
+)
+
+
+def is_weather_frequency_hz(frequency_hz: float | None) -> bool:
+    if frequency_hz is None:
+        return False
+    hz = int(round(frequency_hz))
+    return any(low <= hz <= high for (low, high) in WEATHER_BANDS_HZ)
+
+
 _GROUP_LABELS = {
     "ham": "Ham",
     "emergency": "Emergency / Safety",

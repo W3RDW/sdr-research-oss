@@ -803,7 +803,10 @@ function BrowsePage() {
       {/* Browse mode */}
       {viewMode === "browse" && (<>
       <div className="flex items-center justify-between mb-4">
-        <h1 className="text-2xl font-bold">Recordings</h1>
+        <div>
+          <h1 className="text-2xl font-bold">Recordings</h1>
+          <Link to="/weather/radio" className="text-xs text-green-400 hover:underline">NOAA Weather Radio &rarr;</Link>
+        </div>
         <div className="flex gap-2 items-center">
           <button
             onClick={handleExportCsv}
