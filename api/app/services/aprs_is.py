@@ -30,16 +30,16 @@ APRS_IS_FILTER = os.getenv("APRS_IS_FILTER", "r/39.0/-84.0/100")
 APRS_IS_ENABLED = os.getenv("APRS_IS_ENABLED", "false").lower() == "true"
 
 
-def _store_packet(packet_line: str, timestamp: datetime):
-    """Store a single APRS-IS packet as a Recording row."""
+def _store_packet(packet_line: str, timestamp: datetime) -> int | None:
+    """Return a committed packet ID without passing an ORM object between threads."""
     if ">" not in packet_line or ":" not in packet_line:
-        return False
-    try:
-        callsign = packet_line.split(">")[0].strip()
-    except Exception:
-        return False
+        return None
+    # PostgreSQL text cannot contain NUL. U+2400 is outside the Latin-1
+    # input alphabet, so each original byte position can be recovered.
+    packet_line = packet_line.replace("\x00", "\u2400")
+    callsign = packet_line.partition(">")[0].strip()
     if not callsign:
-        return False
+        return None
 
     # Unique filename for dedup — one row per callsign per second
     epoch = int(timestamp.timestamp())
@@ -49,12 +49,13 @@ def _store_packet(packet_line: str, timestamp: datetime):
     try:
         existing = db.query(Recording.id).filter(Recording.filename == filename).first()
         if existing:
-            return False
+            return None
 
         recording = Recording(
             filename=filename,
             mode="aprs",
-            frequency_hz=144390000,  # Standard NA APRS-IS frequency (conceptual)
+            frequency_hz=None,  # Internet reports provide no measured RF frequency.
+            frequency_label="APRS-IS",
             timestamp=timestamp,
             duration_seconds=None,
             audio_path=None,
@@ -69,41 +70,47 @@ def _store_packet(packet_line: str, timestamp: datetime):
 
         check_alerts(recording, db)
         db.add(recording)
+        db.flush()
+        recording_id = recording.id
         db.commit()
-
-        # Broadcast to SSE subscribers
-        try:
-            from ..routers.events import broadcast_recording as _broadcast
-            _frequency_group = classify_frequency_group(
-                frequency_hz=recording.frequency_hz,
-                label="APRS-IS",
-                mode="aprs",
-            )
-            asyncio.get_event_loop().call_soon_threadsafe(
-                lambda rec=recording, grp=_frequency_group: asyncio.ensure_future(_broadcast({
-                    "id": rec.id,
-                    "mode": "aprs",
-                    "frequency_hz": rec.frequency_hz,
-                    "frequency_label": "APRS-IS",
-                    "frequency_group": grp,
-                    "frequency_group_label": frequency_group_label(grp),
-                    "timestamp": rec.timestamp.isoformat() if rec.timestamp else None,
-                    "duration_seconds": None,
-                    "has_transcript": True,
-                    "source_sdr": "aprs-is",
-                }))
-            )
-        except Exception:
-            pass
-
-        aprs_is_packets_indexed.inc()
-        return True
-    except Exception as e:
+    except Exception as exc:
         db.rollback()
-        print(f"[APRS-IS] DB error storing packet: {e}")
-        return False
+        # Database exception messages can include the full packet.
+        print(f"[APRS-IS] DB error storing packet: {type(exc).__name__}")
+        return None
     finally:
         db.close()
+
+    aprs_is_packets_indexed.inc()
+    return recording_id
+
+
+async def _ingest_packet(packet_line: str, timestamp: datetime) -> bool:
+    recording_id = await asyncio.to_thread(_store_packet, packet_line, timestamp)
+    if recording_id is None:
+        return False
+
+    # The database worker has no event loop. Notify on the stream's loop
+    # after commit, without exposing packet contents or station details.
+    try:
+        from ..routers.events import broadcast_recording
+
+        group = classify_frequency_group(frequency_hz=None, label="APRS-IS", mode="aprs")
+        await broadcast_recording({
+            "id": recording_id,
+            "mode": "aprs",
+            "frequency_hz": None,
+            "frequency_label": "APRS-IS",
+            "frequency_group": group,
+            "frequency_group_label": frequency_group_label(group),
+            "timestamp": timestamp.isoformat(),
+            "duration_seconds": None,
+            "has_transcript": True,
+            "source_sdr": "aprs-is",
+        })
+    except Exception as exc:
+        print(f"[APRS-IS] Event delivery failed: {type(exc).__name__}")
+    return True
 
 
 async def run_aprs_is_client():
@@ -153,7 +160,7 @@ async def run_aprs_is_client():
                     continue
 
                 now = datetime.utcnow()
-                stored = await asyncio.to_thread(_store_packet, packet, now)
+                stored = await _ingest_packet(packet, now)
                 if stored:
                     stored_count += 1
 

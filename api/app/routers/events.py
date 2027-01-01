@@ -43,6 +43,8 @@ def _matches_filters(
     include_updates: bool = False,
 ) -> bool:
     """Return True if the event data passes all supplied filters."""
+    if data.get("source_sdr") == "aprs-is" and mode != "aprs":
+        return False
     if data.get("transcript_update") and not include_updates:
         return False
     if mode and data.get("mode") != mode:
@@ -78,6 +80,9 @@ async def recordings_stream(
     Server-Sent Events stream of new recordings as they are indexed.
 
     Set include_weather=true to also receive NOAA voice events for an opt-in scanner.
+
+    Set mode=aprs to include internet reports. These have source_sdr=aprs-is
+    and no RF frequency, so a frequency filter excludes them.
 
     Set include_updates=true for a second event with transcript_update=true
     when a recent amateur recording gains text. Leave off for autoplay.
