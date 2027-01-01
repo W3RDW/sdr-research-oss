@@ -12,6 +12,18 @@ router = APIRouter()
 _subscribers: list[asyncio.Queue] = []
 
 
+class _StreamQueue(asyncio.Queue):
+    """Unrelated traffic must neither fill this queue nor postpone keepalives."""
+
+    def __init__(self, matches):
+        super().__init__(maxsize=50)
+        self.matches = matches
+
+    def put_nowait(self, data):
+        if self.matches(data):
+            super().put_nowait(data)
+
+
 async def broadcast_recording(data: dict):
     """Broadcast a new recording event to all connected SSE clients."""
     for q in list(_subscribers):
@@ -79,18 +91,19 @@ async def recordings_stream(
     """
 
     async def generator():
-        q: asyncio.Queue = asyncio.Queue(maxsize=50)
+        q = _StreamQueue(lambda data: _matches_filters(
+            data, mode, frequency_min, frequency_max, callsign, include_weather, include_updates
+        ))
         _subscribers.append(q)
         try:
+            # Flush the response through proxies even on a quiet band.
+            # SSE comments do not trigger messages or scanner playback.
+            yield ": connected\n\n"
             while True:
                 if await request.is_disconnected():
                     break
                 try:
                     data = await asyncio.wait_for(q.get(), timeout=25.0)
-                    if not _matches_filters(
-                        data, mode, frequency_min, frequency_max, callsign, include_weather, include_updates
-                    ):
-                        continue
                     yield f"data: {json.dumps(data)}\n\n"
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
