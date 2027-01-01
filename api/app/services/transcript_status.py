@@ -6,9 +6,10 @@ from .known_freqs import WEATHER_BANDS_HZ, is_weather_frequency_hz
 from .tagging import is_no_speech_transcript
 
 CW_NO_DECODE = "[no decodable cw]"
+UNCONFIRMED_SPEECH = "[unconfirmed speech]"
 VOICE_NO_SPEECH = ("[no speech detected]", "[blank_audio]")
 FAILED_MARKERS = (
-    CW_NO_DECODE, "[cw decode failed]", "[no transcribable audio]",
+    CW_NO_DECODE, UNCONFIRMED_SPEECH, "[cw decode failed]", "[no transcribable audio]",
     "aprs_decode_failed", "acars_decode_failed", "pager_decode_failed", "eas_no_alert", "vdl2_decode_failed",
     *VOICE_NO_SPEECH, "[recording too long for auto-transcribe]",
 )

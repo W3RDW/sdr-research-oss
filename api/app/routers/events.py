@@ -28,8 +28,11 @@ def _matches_filters(
     frequency_max: Optional[int],
     callsign: Optional[str],
     include_weather: bool = False,
+    include_updates: bool = False,
 ) -> bool:
     """Return True if the event data passes all supplied filters."""
+    if data.get("transcript_update") and not include_updates:
+        return False
     if mode and data.get("mode") != mode:
         return False
     freq = data.get("frequency_hz")
@@ -53,6 +56,7 @@ def _matches_filters(
 async def recordings_stream(
     request: Request,
     include_weather: bool = False,
+    include_updates: bool = False,
     mode: Optional[str] = Query(None, description="Filter by mode (voice, cw, aprs, ft8, etc.)"),
     frequency_min: Optional[int] = Query(None, description="Minimum frequency in Hz"),
     frequency_max: Optional[int] = Query(None, description="Maximum frequency in Hz"),
@@ -62,6 +66,9 @@ async def recordings_stream(
     Server-Sent Events stream of new recordings as they are indexed.
 
     Set include_weather=true to also receive NOAA voice events for an opt-in scanner.
+
+    Set include_updates=true for a second event with transcript_update=true
+    when a recent amateur recording gains text. Leave off for autoplay.
 
     Optional query-parameter filters:
     - **mode** — only emit events for this mode (voice, cw, aprs, ft8, etc.)
@@ -81,7 +88,7 @@ async def recordings_stream(
                 try:
                     data = await asyncio.wait_for(q.get(), timeout=25.0)
                     if not _matches_filters(
-                        data, mode, frequency_min, frequency_max, callsign, include_weather
+                        data, mode, frequency_min, frequency_max, callsign, include_weather, include_updates
                     ):
                         continue
                     yield f"data: {json.dumps(data)}\n\n"

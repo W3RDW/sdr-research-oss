@@ -259,3 +259,62 @@ def test_live_stream_separates_weather_but_allows_scanner_opt_in():
     assert accepts("voice", 162550000, True)
     assert accepts("voice", None) and accepts("voice", 162412500)
     assert accepts("aprs", 162550000) and accepts("eas", 162550000)
+
+
+def test_unconfirmed_speech_remains_playable_without_preview_or_indexed_words(activity):
+    client, add, _ = activity
+    add(1, 3, transcript="[unconfirmed speech]", hz=14325000)
+    data = client.get("/api/v1/files/recent").json()
+    assert data["pending"] == 0 and data["feeds"]["text"] == []
+    recent, = data["feeds"]["voice"]
+    assert "transcript_preview" not in recent
+    assert client.get("/api/v1/files/browse?has_transcript=true").json()["items"] == []
+    player = client.get("/api/v1/files/1").json()
+    for row in (player, recent):
+        assert row["transcript_status"] == "no" and row["has_audio"]
+        assert row["transcript_reason"] == "Speech unconfirmed. Audio available for review."
+    assert player["transcript"] is None
+
+
+def test_pending_result_reaches_only_opted_in_listeners_with_amateur_metadata(monkeypatch, tmp_path):
+    from app.routers import events
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    db = Mock()
+    pending = db.query.return_value.filter.return_value.filter.return_value.order_by.return_value.limit.return_value
+    clips = []
+    for i, (freq, age, words) in enumerate([
+        (14325000, 45, "Synthetic tornado report"),
+        (14325000, 39, "[unconfirmed speech]"),
+        (14325000, 3900, "Old fixture"),
+        (162550000, 31, "Synthetic forecast"),
+    ]):
+        path = tmp_path / f"{i}.txt"
+        path.write_text(words)
+        clips.append(Recording(id=i+1, mode="voice", frequency_hz=freq, text_path=str(path),
+                               timestamp=now - timedelta(seconds=age)))
+    pending.all.return_value = clips
+    monkeypatch.setattr(indexer, "SessionLocal", lambda: db)
+    monkeypatch.setattr(indexer.settings, "ollama_enabled", False)
+    monkeypatch.setattr(indexer, "check_alerts", Mock())
+    monkeypatch.setattr(indexer, "update_search_vector", Mock())
+    monkeypatch.setattr(indexer, "generate_ollama_tags", Mock(side_effect=AssertionError("No model budget")))
+
+    async def exercise():
+        queue = asyncio.Queue()
+        monkeypatch.setattr(events, "_subscribers", [queue])
+        await asyncio.to_thread(indexer._sweep_pending_transcripts, {"remaining": 0}, {"remaining": 0},
+                                recent_voice=True, event_loop=asyncio.get_running_loop())
+        event = await asyncio.wait_for(queue.get(), timeout=1)
+        assert queue.empty()
+        assert event["id"] == 1 and event["transcript_status"] == "yes"
+        assert event["transcript_update"] and "transcript" not in event
+        assert "emergency" in event["ai_tags"]
+        assert not events._matches_filters(event, None, None, None, None, include_weather=True)
+        assert events._matches_filters(event, "voice", None, None, None, include_updates=True)
+        assert not events._matches_filters(event, "cw", None, None, None, include_updates=True)
+        assert not events._matches_filters(event, None, 144000000, None, None, include_updates=True)
+        db.rollback.assert_not_called()
+        indexer.generate_ollama_tags.assert_not_called()
+
+    asyncio.run(exercise())

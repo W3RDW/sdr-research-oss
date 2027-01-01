@@ -19,7 +19,7 @@ from ..models import Recording
 from .audio import compute_signal_db, is_click_burst_audio
 from .alerting import check_alerts
 from .hamdb import callsign_context_str, lookup_callsigns
-from .known_freqs import classify_frequency_group, frequency_group_label, is_weather_frequency_hz, lookup_known_freq
+from .known_freqs import classify_frequency_group, frequency_group_label, is_ham_frequency_hz, is_weather_frequency_hz, lookup_known_freq
 from .repeater import lookup_repeater, repeater_label
 from .tagging import dump_ai_tags, extract_callsign_tags, has_all_ai_tags, is_no_speech_transcript, is_valid_callsign, parse_ai_tags
 from .transcription import unlink_artifact, voice_retry_marker_path
@@ -782,8 +782,6 @@ def maybe_set_ai_tags(db, recording, transcript, ollama_budget, hamdb_budget=Non
         return
     if not transcript or transcript.strip().lower() in FAILED_MARKERS or is_no_speech_transcript(transcript):
         return
-    if ollama_budget["remaining"] <= 0 and not settings.ollama_enabled:
-        return
     # Fast emergency keyword pre-scan (always runs, no Ollama needed)
     emergency_tags = detect_emergency_tags(transcript)
     seed_tags: list[str] = list(emergency_tags)
@@ -981,6 +979,46 @@ def _ordered_wavs(names, deferred):
     return list(dict.fromkeys(mixed))
 
 
+def _publish_activity(recording, event_loop, *, update=False):
+    """Send metadata on the server loop after committing the recording."""
+    if event_loop is None:
+        return
+    try:
+        from ..routers.events import broadcast_recording
+
+        status = transcript_status(recording)
+        if update:
+            # No old retries, failed decodes or weather broadcasts on the
+            # live amateur transcript stream. Never send transcript content.
+            if status != "yes" or not is_ham_frequency_hz(recording.frequency_hz) or not recording.timestamp:
+                return
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            if not timedelta(0) <= now - recording.timestamp <= timedelta(minutes=10):
+                return
+        group = classify_frequency_group(
+            recording.frequency_hz, recording.frequency_label, recording.mode, recording.repeater_id)
+        event = {
+            "id": recording.id,
+            "mode": recording.mode,
+            "frequency_hz": recording.frequency_hz,
+            "frequency_label": recording.frequency_label,
+            "frequency_group": group,
+            "frequency_group_label": frequency_group_label(group),
+            "timestamp": recording.timestamp.isoformat() if recording.timestamp else None,
+            "duration_seconds": recording.duration_seconds,
+            "has_transcript": status == "yes",
+            "transcript_status": status,
+            "signal_db": recording.signal_db,
+            "callsign_tags": extract_callsign_tags(recording.transcript),
+            "ai_tags": parse_ai_tags(recording.ai_tags),
+        }
+        if update:
+            event["transcript_update"] = True
+        event_loop.call_soon_threadsafe(lambda: asyncio.create_task(broadcast_recording(event)))
+    except Exception as exc:
+        print(f"Could not publish recording activity: {type(exc).__name__}")
+
+
 def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dict,
                     hamdb_budget: dict | None = None, event_loop=None, *, listing=None, partial=False):
     global _last_index_scan_ts
@@ -1083,6 +1121,7 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
                     db.commit()
                     print(f"Auto-deleted no-speech recording: {filename}")
                     continue
+                received_text = False
                 if existing.transcript in (None, "[no transcribable audio]"):
                     transcript = decoded_text(existing.mode, read_transcript(text_path))
                     if transcript:
@@ -1097,11 +1136,14 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
                         existing.transcript = transcript
                         if transcript_status(existing) == "yes":
                             update_search_vector(db, existing.id, transcript)
+                            received_text = True
                 maybe_set_frequency_metadata(db, existing)
                 maybe_set_ai_tags(db, existing, existing.transcript, ollama_budget, hamdb_budget)
                 if transcript_status(existing) == "yes":
                     check_alerts(existing, db)
                 db.commit()
+                if received_text:
+                    _publish_activity(existing, event_loop, update=True)
                 continue
             timestamp = metadata.get("timestamp")
             if timestamp is None:
@@ -1200,38 +1242,7 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
                 update_search_vector(db, recording.id, transcript)
             indexer_files_indexed.labels(mode=mode).inc()
             print(f"Indexed: {filename}")
-            if event_loop is None:
-                continue
-            try:
-                from ..routers.events import broadcast_recording as _broadcast
-                _cs_tags = extract_callsign_tags(recording.transcript)
-                _ai_tags = parse_ai_tags(recording.ai_tags)
-                _frequency_group = classify_frequency_group(
-                    frequency_hz=recording.frequency_hz,
-                    label=recording.frequency_label,
-                    mode=recording.mode,
-                    repeater_id=recording.repeater_id,
-                )
-                # This runs in asyncio.to_thread. Snapshot ORM values here,
-                # then dispatch to the server loop that owns the SSE queues.
-                event = {
-                    "id": recording.id,
-                    "mode": recording.mode,
-                    "frequency_hz": recording.frequency_hz,
-                    "frequency_label": recording.frequency_label,
-                    "frequency_group": _frequency_group,
-                    "frequency_group_label": frequency_group_label(_frequency_group),
-                    "timestamp": recording.timestamp.isoformat() if recording.timestamp else None,
-                    "duration_seconds": recording.duration_seconds,
-                    "has_transcript": transcript_status(recording) == "yes",
-                    "transcript_status": transcript_status(recording),
-                    "signal_db": recording.signal_db,
-                    "callsign_tags": _cs_tags,
-                    "ai_tags": _ai_tags,
-                }
-                event_loop.call_soon_threadsafe(asyncio.create_task, _broadcast(event))
-            except Exception as exc:
-                print(f"[{mode}] Could not publish activity: {type(exc).__name__}")
+            _publish_activity(recording, event_loop)
         # A partial batch is also present in the complete scan. Only that
         # scan may consume retries or advance the per-directory watermark.
         if not partial:
@@ -2040,7 +2051,7 @@ def _whisper_confirmed_empty(text_path: str, now: float) -> bool:
     except OSError:
         return False
 
-def _sweep_pending_transcripts(ollama_budget, hamdb_budget, *, recent_voice=False, recent_cw=False):
+def _sweep_pending_transcripts(ollama_budget, hamdb_budget, *, recent_voice=False, recent_cw=False, event_loop=None):
     """
     Query DB for voice/CW recordings with transcript=None and check whether
     their .txt file has since appeared on disk.  This covers the gap where
@@ -2148,11 +2159,14 @@ def _sweep_pending_transcripts(ollama_budget, hamdb_budget, *, recent_voice=Fals
                 continue
             rec.text_path = text_path
             rec.transcript = transcript
-            if transcript_status(rec) == "yes":
+            received_text = transcript_status(rec) == "yes"
+            if received_text:
                 update_search_vector(db, rec.id, transcript)
                 maybe_set_ai_tags(db, rec, transcript, ollama_budget, hamdb_budget)
                 check_alerts(rec, db)
             db.commit()
+            if received_text:
+                _publish_activity(rec, event_loop, update=True)
             updated += 1
         if updated:
             print(f"[PendingSweep] Resolved {updated} pending transcript(s)")
@@ -2387,12 +2401,26 @@ class _CWListing:
         self.announced = {k: t for k, t in self.announced.items() if now - t < 60}
         return [n for n in names if n not in self.announced][:32]
 
-    async def index_ready(self, text_dir, ollama_budget, hamdb_budget):
+    def _batch_busy(self):
         if self.batch is not None:
             if not self.batch.done():
-                return  # A file read must not block voice or start a second batch.
+                return True
             batch, self.batch = self.batch, None
             batch.result()
+        return False
+
+    def check_pending(self):
+        # Share one job slot with partial indexing even on a busy band.
+        if not self.sources or _time.monotonic() < self.next_pending or self._batch_busy():
+            return
+        self.next_pending = _time.monotonic() + 15
+        self.batch = asyncio.create_task(asyncio.to_thread(
+            _sweep_pending_transcripts, {"remaining": 0}, {"remaining": 0}, recent_cw=True,
+            event_loop=asyncio.get_running_loop()))
+
+    async def index_ready(self, text_dir, ollama_budget, hamdb_budget):
+        if self._batch_busy():
+            return
         announced = await self._new_clips()
         listing = await self.poll()
         partial = listing is None
@@ -2410,11 +2438,7 @@ class _CWListing:
             if not names:
                 # The worker publishes the transcript after the audio. A slow
                 # lookup must not hold the voice loop or launch duplicate sweeps.
-                if self.sources and _time.monotonic() >= self.next_pending:
-                    self.next_pending = _time.monotonic() + 15
-                    self.batch = asyncio.create_task(asyncio.to_thread(
-                        _sweep_pending_transcripts, {"remaining": 0}, {"remaining": 0},
-                        recent_cw=True))
+                self.check_pending()
                 return
             self.announced.update((n, _time.monotonic()) for n in announced)
             listing = started, names
@@ -2430,6 +2454,20 @@ class _CWListing:
             self.batch = asyncio.create_task(work)
         else:
             await work
+
+
+async def _between_scans(cw_listing):
+    """Pick up late decoder results without increasing directory scan frequency."""
+    deadline = _time.monotonic() + 30
+    await asyncio.sleep(15)
+    try:
+        cw_listing.check_pending()
+        await asyncio.to_thread(
+            _sweep_pending_transcripts, {"remaining": 0}, {"remaining": 0}, recent_voice=True,
+            event_loop=asyncio.get_running_loop())
+    except Exception as exc:
+        print(f"[PendingSweep] Deferred between scans ({type(exc).__name__})")
+    await asyncio.sleep(max(0, deadline - _time.monotonic()))
 
 
 async def run_indexer():
@@ -2548,7 +2586,8 @@ async def run_indexer():
             _hb()
 
             await asyncio.to_thread(
-                _sweep_pending_transcripts, ollama_budget, hamdb_budget, recent_voice=True)
+                _sweep_pending_transcripts, ollama_budget, hamdb_budget, recent_voice=True,
+                event_loop=asyncio.get_running_loop())
             await cw_listing.index_ready(
                 os.path.join(settings.text_base_path, "cw"), ollama_budget, hamdb_budget)
             _hb()
@@ -2587,7 +2626,7 @@ async def run_indexer():
             if (_time.time() - _last_pending_sweep_ts >= _PENDING_SWEEP_INTERVAL
                     and (cw_listing.batch is None or cw_listing.batch.done())):
                 await asyncio.to_thread(
-                    _sweep_pending_transcripts, ollama_budget, hamdb_budget
+                    _sweep_pending_transcripts, ollama_budget, hamdb_budget, event_loop=asyncio.get_running_loop()
                 )
 
             # Archive totals can take longer than a capture cycle. Keep at
@@ -2660,4 +2699,4 @@ async def run_indexer():
         except Exception:
             pass
 
-        await asyncio.sleep(30)
+        await _between_scans(cw_listing)

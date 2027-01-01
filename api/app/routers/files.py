@@ -17,7 +17,7 @@ from ..database import get_db
 from ..models import CallsignInfo, Recording, Repeater
 from ..services.known_freqs import classify_frequency_group, frequency_group_label
 from ..services.transcript_status import (
-    CW_NO_DECODE, VOICE_NO_SPEECH, has_transcript_sql, recording_feed_sql, same_feed_sql,
+    CW_NO_DECODE, UNCONFIRMED_SPEECH, VOICE_NO_SPEECH, has_transcript_sql, recording_feed_sql, same_feed_sql,
     transcript_status as _transcript_status, weather_voice_sql,
 )
 from ..services.tagging import extract_callsign_tags, normalize_callsign, parse_ai_tags
@@ -337,6 +337,7 @@ def browse_files(
 def _transcript_reason(recording):
     return {
         **dict.fromkeys(VOICE_NO_SPEECH, "No speech detected"),
+        UNCONFIRMED_SPEECH: "Speech unconfirmed. Audio available for review.",
         CW_NO_DECODE: "No decodable CW",
         "[cw decode failed]": "CW decoding failed",
         "[no transcribable audio]": "No result from the voice decoder",
@@ -527,7 +528,9 @@ def get_file(file_id: int, db: Session = Depends(get_db)):
         "frequency_hz": recording.frequency_hz,
         "timestamp": recording.timestamp.isoformat() if recording.timestamp else None,
         "duration_seconds": recording.duration_seconds,
-        "transcript": recording.transcript,
+        # The native player prefers any nonempty text over the result reason.
+        "transcript": (None if (recording.transcript or "").strip().lower() == UNCONFIRMED_SPEECH
+                       else recording.transcript),
         "transcript_status": _transcript_status(recording),
         "transcript_reason": _transcript_reason(recording),
         "frequency_label": recording.frequency_label,
