@@ -7,6 +7,7 @@ import {
   getStats,
   Recording,
 } from "../api/client";
+import { ModeBadge } from "../components/ModeBadge";
 import { formatDateTime } from "../utils/time";
 import { CallsignLink } from "../components/CallsignLink";
 import { TagLink } from "../components/TagLink";
@@ -26,31 +27,6 @@ function formatDuration(seconds: number | null): string {
   const m = Math.floor(seconds / 60);
   const s = Math.floor(seconds % 60);
   return `${m}:${s.toString().padStart(2, "0")}`;
-}
-
-const MODE_COLORS: Record<string, string> = {
-  voice: "bg-blue-900 text-blue-200",
-  cw: "bg-yellow-900 text-yellow-200",
-  aprs: "bg-green-900 text-green-200",
-  hfdl: "bg-cyan-900 text-cyan-200",
-  acars: "bg-cyan-900 text-cyan-200",
-  vdl2: "bg-cyan-900 text-cyan-200",
-  pager: "bg-red-900 text-red-200",
-  eas: "bg-red-900 text-red-200",
-  sstv: "bg-purple-900 text-purple-200",
-  ft8: "bg-orange-900 text-orange-200",
-  wspr: "bg-amber-900 text-amber-200",
-};
-
-function ModeBadge({ mode }: { mode: string }) {
-  const cls = MODE_COLORS[mode] ?? "bg-gray-700 text-gray-300";
-  return (
-    <span
-      className={`inline-flex px-1.5 py-0.5 text-[10px] font-semibold rounded uppercase tracking-wide ${cls}`}
-    >
-      {mode}
-    </span>
-  );
 }
 
 // ── Tag classification ───────────────────────────────────────────────
