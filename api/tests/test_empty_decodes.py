@@ -88,6 +88,7 @@ def test_removes_only_owned_files_and_row(archive, mode, marker):
     ("sstv", EMPTY), ("eas", EMPTY), ("pager", EMPTY), ("voice", CW_NO_DECODE),
     ("voice", "Thank you."), ("voice", "before [no speech detected]"), ("voice", None),
     ("voice", ""), ("voice", "[no transcribable audio]"), ("cw", "[cw decode failed]"),
+    ("voice", "[unconfirmed speech]"),
     ("voice", "[recording too long for auto-transcribe]"), ("cw", EMPTY), ("cw", "CQ TEST"),
 ])
 def test_other_modes_phrases_pending_and_failures_survive(archive, mode, marker):

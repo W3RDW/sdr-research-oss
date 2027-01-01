@@ -346,3 +346,91 @@ def test_warm_only_without_fallback_defers_while_stopped(voice, wav):
     assert wav.with_suffix(".wav.retry").exists()
     assert not wav.with_suffix(".txt").exists()
     assert b"POST" not in wire(check)
+
+
+@pytest.fixture
+def sideband(wav):
+    path = wav.with_name("14325000_1700000000.wav")
+    wav.rename(path)
+    wav.with_suffix(".wav.retry").rename(path.with_suffix(".wav.retry"))
+    with wave.open(str(path), "wb") as out:
+        out.setparams((1, 2, 8000, 0, "NONE", ""))
+        out.writeframes(b"\x05\x01" * 8000 * 18)
+    path.with_suffix(".capture.json").write_text(json.dumps(
+        {"frequency_hz": 14325000, "modulation": "USB", "active_seconds": 16.5, "voice_band_fraction": 1}))
+    return path
+
+
+@pytest.mark.parametrize("primary,secondary,result,outcome", [
+    ("CQ!", "cq", "CQ!", "confirmed"),
+    ("Test", None, "[unconfirmed speech]", "unconfirmed"),
+    ("Test", "Testing", "[unconfirmed speech]", "unconfirmed"),
+    ("Test", "go go go", "[unconfirmed speech]", "unconfirmed"),
+    ("Test", "Radio test complete", "Radio test complete", "sparse_sideband"),
+    (None, "Radio test complete", "Radio test complete", "sparse_sideband"),
+    (None, None, "[no speech detected]", "both_empty"),
+])
+def test_sustained_sideband_requires_support_for_sparse_text(
+        shared, sideband, primary, secondary, result, outcome):
+    check = http_reply(200, {"vllm": "ready", "busy": False})
+    first = http_reply(200, {"segments": [{"text": primary}] if primary else []})
+    second = http_reply(200, {"segments": [
+        {"text": "Low confidence", "avg_logprob": -2.5},
+        {"text": "Background noise", "no_speech_prob": 0.99},
+    ] + ([{"text": secondary, "avg_logprob": -0.1}] if secondary else [])})
+    socket.create_connection.side_effect = [check, first, second]
+    shared.scan_once()
+    assert socket.create_connection.call_count == 3
+    assert b"primary-test-key" in wire(first) and b"Authorization" not in wire(second)
+    assert b"vad_filter" in wire(second)
+    assert sideband.is_file() and not sideband.with_suffix(".wav.retry").exists()
+    text = sideband.with_suffix(".txt").read_bytes()
+    assert text == (result + "\n").encode()
+    meta = json.loads(sideband.with_suffix(".asr.json").read_text())
+    assert meta["transcript_sha256"] == hashlib.sha256(text).hexdigest()
+    if outcome == "sparse_sideband":
+        assert meta["backend"] == "speaches" and meta["fallback_reason"] == outcome
+    else:
+        assert meta["backend"] == "nemotron" and meta["verification"] == outcome
+        assert meta["verification_model"] == shared.SPEACHES_MODEL
+
+
+@pytest.mark.parametrize("changes,words", [
+    ({"active_seconds": 7.9}, "Mayday"),
+    ({"active_seconds": "9"}, "Test"),
+    ({"active_seconds": None}, "Test"),
+    ({"active_seconds": float("nan")}, "Test"),
+    ({"modulation": "FM"}, "Test"),
+    ({"frequency_hz": 14326000}, "Test"),
+    ({}, "Radio check"),
+])
+def test_sideband_check_leaves_other_results_alone(shared, sideband, changes, words):
+    hint = sideband.with_suffix(".capture.json")
+    hint.write_text(json.dumps({**json.loads(hint.read_text()), **changes}))
+    shared.nemotron_ready = Mock(return_value=True)
+    shared.transcribe_nemotron = Mock(return_value=[words])
+    shared.transcribe_speaches = Mock(side_effect=AssertionError("unexpected fallback"))
+    assert shared.transcribe_file(sideband)[0] == [words]
+    shared.transcribe_speaches.assert_not_called()
+
+
+def test_lsb_verifier_outage_preserves_retry_without_primary_cooldown(shared, sideband):
+    hint = sideband.with_suffix(".capture.json")
+    hint.write_text(json.dumps({"frequency_hz": 14325000, "modulation": "LSB", "active_seconds": 8}))
+    shared.nemotron_ready = Mock(return_value=True)
+    shared.transcribe_nemotron = Mock(return_value=["Test"])
+    shared.transcribe_speaches = Mock(side_effect=TimeoutError())
+    sideband.with_suffix(".txt").write_text("prior result")
+    shared.scan_once()
+    shared.transcribe_speaches.assert_called_once()
+    assert shared.nemotron_retry_at == 0
+    assert sideband.with_suffix(".txt").read_text() == "prior result"
+    assert sideband.with_suffix(".wav.retry").exists()
+    shared.transcribe_nemotron.return_value = ["Radio check"]
+    assert shared.transcribe_file(sideband)[0] == ["Radio check"]
+
+
+def test_sideband_without_second_backend_preserves_primary(voice, sideband):
+    voice.transcribe_nemotron = Mock(return_value=["Test"])
+    assert voice.transcribe_file(sideband)[0] == ["Test"]
+    socket.getaddrinfo.assert_not_called()

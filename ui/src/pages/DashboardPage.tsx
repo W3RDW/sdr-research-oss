@@ -158,7 +158,7 @@ function useVoiceUpdates() {
   const [connected, setConnected] = useState(false);
   const queryClient = useQueryClient();
   useEffect(() => {
-    const es = new EventSource(buildEventStreamUrl({ mode: "voice" }));
+    const es = new EventSource(buildEventStreamUrl({ mode: "voice", include_updates: true }));
     es.onopen = () => setConnected(true);
     es.onerror = () => setConnected(false);
     es.onmessage = () => {

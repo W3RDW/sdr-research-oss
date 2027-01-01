@@ -354,3 +354,10 @@ test("weather radio is a separate, paginated history with player links", async (
   assert.match(view, /page=1/);
   assert.match(view, /page=3/);
 });
+
+test("transcript updates are opt-in and preserve the voice stream filter", async () => {
+  const { buildEventStreamUrl } = await vite.ssrLoadModule("/src/api/client.ts");
+  assert.equal(buildEventStreamUrl({ mode: "voice" }), "/api/v1/events/stream?mode=voice");
+  assert.equal(buildEventStreamUrl({ mode: "voice", include_updates: true }),
+    "/api/v1/events/stream?mode=voice&include_updates=true");
+});

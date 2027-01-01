@@ -5,6 +5,7 @@ import http.client
 import io
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -334,25 +335,57 @@ def transcribe_speaches(wav_path):
 nemotron_retry_at = 0.0
 
 
-def needs_voice_detection(wav_path):
-    """Give weak FM a VAD pass instead of treating the RF gate as speech."""
+def capture_metadata(wav_path):
+    """Only trust hints that match this recording's frequency."""
     frequency = parse_voice_frequency_hz(os.path.basename(wav_path))
     if frequency is None:
-        return False
+        return {}
     try:
         with open(os.path.splitext(wav_path)[0] + ".capture.json") as f:
             capture = json.load(f)
     except (FileNotFoundError, ValueError):
-        return False
-    return (isinstance(capture, dict) and capture.get("frequency_hz") == frequency
-            and capture.get("voice_band_fraction") == 0)
+        return {}
+    return capture if isinstance(capture, dict) and capture.get("frequency_hz") == frequency else {}
+
+
+def check_sideband(wav_path, capture, lines):
+    """Check sparse results on sustained sideband signals with local VAD."""
+    meta = {"backend": "nemotron", "model": NEMOTRON_MODEL}
+    active = capture.get("active_seconds")
+    # SSB filtering puts even hiss in the speech band. Use gate-open time,
+    # excluding quiet tails, so short exchanges can stand on their own.
+    if (capture.get("modulation") not in ("USB", "LSB")
+            or type(active) not in (int, float) or not math.isfinite(active) or active < 8):
+        return lines, meta
+    primary = re.findall(r"\w+", " ".join(lines).casefold())
+    if len(primary) > 1:
+        return lines, meta
+
+    checked = transcribe_speaches(wav_path)
+    words = re.findall(r"\w+", " ".join(checked).casefold())
+    if len(set(words)) >= 2:
+        return checked, {
+            "backend": "speaches", "model": SPEACHES_MODEL,
+            "requested_backend": "nemotron", "fallback_reason": "sparse_sideband",
+        }
+    meta["verification_model"] = SPEACHES_MODEL
+    if primary and primary == words:
+        meta["verification"] = "confirmed"
+    elif lines or checked:
+        # Do not convert a disagreement to the auto-deleting silence marker.
+        meta["verification"] = "unconfirmed"
+        lines = ["[unconfirmed speech]"]
+    else:
+        meta["verification"] = "both_empty"
+    return lines, meta
 
 
 def transcribe_file(wav_path):
     global nemotron_retry_at
     reason = None
     if BACKEND == "nemotron":
-        if SPEACHES_BASE_URL and needs_voice_detection(wav_path):
+        capture = capture_metadata(wav_path) if SPEACHES_BASE_URL else {}
+        if capture.get("voice_band_fraction") == 0:
             reason = "voice_activity_check"
         elif time.monotonic() < nemotron_retry_at:
             reason = "cooldown"
@@ -362,7 +395,6 @@ def transcribe_file(wav_path):
                     reason = "not_ready"
                 else:
                     lines = transcribe_nemotron(wav_path)
-                    return lines, {"backend": "nemotron", "model": NEMOTRON_MODEL}
             except (AdapterError, OSError, http.client.HTTPException, ValueError, TypeError) as exc:
                 # Never log the endpoint, response body, credentials or transcript.
                 reason = str(exc) if isinstance(exc, AdapterError) else type(exc).__name__
@@ -370,6 +402,11 @@ def transcribe_file(wav_path):
                 # One rejected or undecodable clip must not stall the whole queue.
                 if not isinstance(exc, AdapterError) or exc.status not in (400, 413, 415, 422):
                     nemotron_retry_at = time.monotonic() + RETRY_SEC
+            else:
+                if reason is None:
+                    # A verifier outage must defer just this WAV, without a
+                    # second upload or a cooldown on a healthy primary.
+                    return check_sideband(wav_path, capture, lines)
         if SPEACHES_BASE_URL:
             return transcribe_speaches(wav_path), {
                 "backend": "speaches", "model": SPEACHES_MODEL,

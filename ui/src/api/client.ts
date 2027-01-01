@@ -1285,6 +1285,7 @@ export async function getSpectrum(captureId?: string): Promise<SpectrumResponse>
 
 // ── SSE (Server-Sent Events) ─────────────────────────────────────────
 export interface EventStreamFilters {
+  include_updates?: boolean;
   mode?: string;
   frequency_min?: number;
   frequency_max?: number;
@@ -1292,6 +1293,7 @@ export interface EventStreamFilters {
 }
 
 export interface RecordingEvent {
+  transcript_update?: boolean;
   id: number;
   mode: string;
   frequency_hz: number | null;
@@ -1319,6 +1321,7 @@ export function buildEventStreamUrl(filters?: EventStreamFilters): string {
   if (filters?.frequency_min != null) qs.set("frequency_min", String(filters.frequency_min));
   if (filters?.frequency_max != null) qs.set("frequency_max", String(filters.frequency_max));
   if (filters?.callsign) qs.set("callsign", filters.callsign);
+  if (filters?.include_updates) qs.set("include_updates", "true");
   const q = qs.toString();
   return `/api/v1/events/stream${q ? `?${q}` : ""}`;
 }

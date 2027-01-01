@@ -60,7 +60,7 @@ export function useNotifications() {
       return;
     }
 
-    const url = buildEventStreamUrl({});
+    const url = buildEventStreamUrl({ include_updates: true });
     const es = new EventSource(url);
     esRef.current = es;
 
@@ -85,7 +85,7 @@ export function useNotifications() {
 
         new Notification(
           isEmergency
-            ? "EMERGENCY SIGNAL DETECTED"
+            ? "Possible emergency in radio transcript"
             : `Signal: ${callsignTags[0]}`,
           {
             body: `${label} - ${data.mode.toUpperCase()} - ${tagStr}`,

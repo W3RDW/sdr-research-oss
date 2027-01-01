@@ -278,3 +278,50 @@ def test_cw_announcements_survive_failed_listing_without_restarting_walk(tmp_pat
         assert work.call_count == listing.call_count == 1
 
     asyncio.run(exercise())
+
+
+def test_between_scans_checks_pending_voice_and_cw_with_no_extra_walk(monkeypatch):
+    from unittest.mock import AsyncMock, call
+
+    sweep = Mock()
+    sleep = AsyncMock()
+    clock = Mock(side_effect=[100, 115, 115, 118])
+    walk = Mock(side_effect=AssertionError("Unexpected directory scan"))
+    monkeypatch.setattr(indexer, "_time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(indexer.asyncio, "sleep", sleep)
+    monkeypatch.setattr(indexer._CWListing, "_read", walk)
+    monkeypatch.setattr(indexer, "_sweep_pending_transcripts", sweep)
+
+    async def exercise():
+        cw = indexer._CWListing("cw", ["hf"])
+        cw.batch = asyncio.get_running_loop().create_future()
+        cw.batch.set_result(None)  # The last scan found another batch of WAVs.
+        await indexer._between_scans(cw)
+        await cw.batch
+        assert cw.next_pending == 130
+        assert cw.task is None
+
+    asyncio.run(exercise())
+    sleep.assert_has_awaits([call(15), call(12)])
+    assert sweep.call_count == 2
+    for flag in ("recent_voice", "recent_cw"):
+        sweep.assert_any_call({"remaining": 0}, {"remaining": 0}, event_loop=ANY, **{flag: True})
+    walk.assert_not_called()
+
+
+def test_between_scans_keeps_single_stalled_cw_job_and_checks_voice(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    sweep = Mock()
+    monkeypatch.setattr(indexer.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(indexer, "_sweep_pending_transcripts", sweep)
+
+    async def exercise():
+        cw = indexer._CWListing("cw", ["hf"])
+        blocked = cw.batch = asyncio.get_running_loop().create_future()
+        await indexer._between_scans(cw)
+        assert cw.batch is blocked and not blocked.done()
+        blocked.cancel()
+
+    asyncio.run(exercise())
+    sweep.assert_called_once_with({"remaining": 0}, {"remaining": 0}, recent_voice=True, event_loop=ANY)
