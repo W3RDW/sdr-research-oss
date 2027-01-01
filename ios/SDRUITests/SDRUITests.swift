@@ -101,6 +101,30 @@ final class SDRUITests: XCTestCase {
         shot("spectrum")
     }
 
+    func testSatelliteMap() {
+        launch(server, ["-mapLayers", "Satellites"])
+        tab("Map")
+        let next = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Next pass' OR label BEGINSWITH 'Overhead now'")).firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 30))
+        shot("satellites-before")
+        next.tap()
+        XCTAssertTrue(app.buttons["Show pass"].waitForExistence(timeout: 5))
+        settle(6)
+        shot("satellites-pass")
+        XCTAssertTrue(app.buttons["Show pass"].exists, "the satellite stays picked")
+        tab("More")
+        let row = app.buttons["Satellite passes"].firstMatch
+        for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        let pass = app.buttons.matching(NSPredicate(format: "label CONTAINS '° high'")).firstMatch
+        XCTAssertTrue(pass.waitForExistence(timeout: 20))
+        pass.tap()
+        settle(3)
+        app.swipeUp()
+        settle(4)
+        shot("pass-detail-map")
+    }
+
     private func walk(_ pages: [String], wait: Double = 5, _ extra: [String] = []) {
         launch(server, extra)
         tab("More")

@@ -50,6 +50,10 @@ enum Stamp {
 }
 
 enum Format {
+    static func compass(_ degrees: Double) -> String {
+        ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Int((degrees / 45).rounded()) % 8]
+    }
+
     /// "1 packet", "1,204 packets"
     static func count(_ number: Int, _ word: String) -> String { "\(number.formatted()) \(word)\(number == 1 ? "" : "s")" }
 

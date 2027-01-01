@@ -34,6 +34,7 @@ struct StationMap: View {
             case .aircraft: 15
             case .vessels: 30
             case .aprs, .tracks: 60
+            case .satellites: 1800
             default: nil
             }
         }
@@ -51,11 +52,13 @@ struct StationMap: View {
     }
 
     @Environment(AppModel.self) private var model
-    @AppStorage("mapLayers") private var stored = "APRS stations,Aircraft"
+    @AppStorage("mapLayers") private var stored = "APRS stations,Aircraft,Satellites"
     @AppStorage("mapHours") private var hours = 24
     @State private var pins: [Layer: [Pin]] = [:]
     @State private var tracks: [[CLLocationCoordinate2D]] = []
-    @State private var orbits: [(name: String, orbit: Orbit)] = []
+    @State private var orbits: [(satellite: SatellitePasses.Satellite, orbit: Orbit)] = []
+    @State private var passes: [Orbit.Pass] = []
+    @AppStorage("passMinimum") private var passMinimum = 10.0
     @State private var problems: [Layer: String] = [:]
     @State private var center: CLLocationCoordinate2D?
     @State private var camera = MapCameraPosition.automatic
@@ -72,7 +75,9 @@ struct StationMap: View {
         var all = layers.flatMap { pins[$0] ?? [] }
         if layers.contains(.satellites) { all += satellitePins }
         guard let region else { return Array(all.prefix(Self.limit)) }
+        // A picked satellite stays picked while it is off the screen.
         let inside = all.filter {
+            $0.layer == .satellites && $0.id == selected ||
             abs($0.coordinate.latitude - region.center.latitude) <= region.span.latitudeDelta * 0.6 &&
             abs(remainder($0.coordinate.longitude - region.center.longitude, 360)) <= region.span.longitudeDelta * 0.6
         }
@@ -95,6 +100,7 @@ struct StationMap: View {
                     ForEach(Array(groundTracks.enumerated()), id: \.offset) { _, points in
                         MapPolyline(coordinates: points).stroke(.indigo.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                     }
+                    if let center, let pass = nextPass(of: selected), let orbit = orbit(of: selected) { PassPath(pass: pass, orbit: orbit, station: center) }
                 }
                 ForEach(visible) { pin in
                     Annotation(pin.title, coordinate: pin.coordinate) {
@@ -144,9 +150,22 @@ struct StationMap: View {
 
     @ViewBuilder private var footer: some View {
         let shown = visible
-        if let pin = shown.first(where: { $0.id == selected }) { PinCard(pin: pin) { selected = nil } }
+        if let pin = shown.first(where: { $0.id == selected }) {
+            PinCard(pin: pin, showPass: nextPass(of: selected).map { pass in { show(pass) } }) { selected = nil }
+        }
         else {
             VStack(alignment: .leading, spacing: 2) {
+                if layers.contains(.satellites), let next = passes.first(where: { $0.set > clock }) {
+                    Button { show(next) } label: {
+                        HStack {
+                            Label("\(next.rise <= clock ? "Overhead now" : "Next pass"): \(next.satellite), \(next.rise.formatted(date: .omitted, time: .shortened)), \(Int(next.maxElevation.rounded()))° high", systemImage: Layer.satellites.icon)
+                                .multilineTextAlignment(.leading)
+                            Image(systemName: "chevron.right")
+                        }
+                        .font(.footnote.weight(.semibold)).foregroundStyle(Layer.satellites.color)
+                    }
+                    .padding(.vertical, 4)
+                }
                 Text(shown.count == Self.limit ? "Showing \(Self.limit) markers; zoom in for the rest" : Format.count(shown.count, "marker") + " in view")
                 ForEach(Layer.allCases.filter { layers.contains($0) && problems[$0] != nil }) { layer in
                     Text("\(layer.rawValue): \(problems[layer]!)").foregroundStyle(.orange)
@@ -161,6 +180,16 @@ struct StationMap: View {
     private func home() {
         guard let center else { return }
         withAnimation { camera = .region(MKCoordinateRegion(center: center, latitudinalMeters: 160_000, longitudinalMeters: 160_000)) }
+    }
+
+    private func orbit(of id: String?) -> Orbit? { orbits.first { "o\($0.satellite.name)" == id }?.orbit }
+    private func nextPass(of id: String?) -> Orbit.Pass? { layers.contains(.satellites) ? passes.first { "o\($0.satellite)" == id && $0.set > clock } : nil }
+
+    private func show(_ pass: Orbit.Pass) {
+        let id = "o\(pass.satellite)"
+        guard let center, let orbit = orbit(of: id) else { return }
+        selected = id
+        withAnimation { camera = PassPath.camera(pass, orbit, around: center) }
     }
 
     private func findStation() async {
@@ -215,7 +244,13 @@ struct StationMap: View {
                 }
             case .satellites:
                 let list = try await client.satellites()
-                orbits = list.satellites.items.compactMap { s in Orbit(line1: s.tleLine1, line2: s.tleLine2).map { (s.name, $0) } }
+                let found = list.satellites.items.compactMap { s in Orbit(line1: s.tleLine1, line2: s.tleLine2).map { (satellite: s, orbit: $0) } }
+                orbits = found
+                guard let lat = list.station.latitude, let lon = list.station.longitude else { break }
+                let minimum = passMinimum
+                passes = await Task.detached {
+                    found.flatMap { $0.orbit.passes(named: $0.satellite.name, latitude: lat, longitude: lon, from: .now, hours: 24, minimum: minimum) }.sorted { $0.rise < $1.rise }
+                }.value
             case .voice:
                 let list: VoiceStations = try await client.get("/aprs/voice-callsigns", ["hours": 168])
                 pins[layer] = list.stations.items.map { s in
@@ -249,27 +284,28 @@ struct StationMap: View {
             guard let spot = item.orbit.ground(at: clock) else { return nil }
             var rows = [("Height", "\(Int(spot.altitude).formatted()) km")]
             if let center, let sky = item.orbit.sky(at: clock, latitude: center.latitude, longitude: center.longitude) {
-                rows.append(("From the station", sky.elevation > 0 ? "\(Int(sky.elevation))° up, toward \(Int(sky.azimuth))°" : "below the horizon"))
+                rows.append(("From the station", sky.elevation > 0 ? "\(Int(sky.elevation))° up, \(Format.compass(sky.azimuth))" : "below the horizon"))
             }
-            return Pin(id: "o\(item.name)", layer: .satellites, title: item.name, subtitle: "Satellite", coordinate: .init(latitude: spot.latitude, longitude: spot.longitude), rows: rows)
+            if let pass = nextPass(of: "o\(item.satellite.name)"), let first = pass.points.first, let last = pass.points.last {
+                let day = Calendar.current.isDate(pass.rise, inSameDayAs: clock) ? "" : "tomorrow "
+                rows.append(("Next pass", "\(day)\(pass.rise.formatted(date: .omitted, time: .shortened)) – \(pass.set.formatted(date: .omitted, time: .shortened))"))
+                rows.append(("Path", "\(Format.compass(first.azimuth)) to \(Format.compass(last.azimuth)), \(Int(pass.maxElevation.rounded()))° at its highest"))
+            } else if !passes.isEmpty { rows.append(("Next pass", "none above \(Int(passMinimum))° in the next 24 hours")) }
+            let heard = (item.satellite.frequencies ?? []).filter { $0.direction != "uplink" }.map { $0.mhz.formatted(.number.precision(.fractionLength(3...4))) }
+            if !heard.isEmpty { rows.append(("Downlinks", heard.joined(separator: ", ") + " MHz")) }
+            return Pin(id: "o\(item.satellite.name)", layer: .satellites, title: item.satellite.name, subtitle: "Satellite", coordinate: .init(latitude: spot.latitude, longitude: spot.longitude), rows: rows)
         }
     }
 
-    /// One orbit ahead for the picked satellite, split where it crosses the date line.
+    /// One orbit ahead for the picked satellite.
     private var groundTracks: [[CLLocationCoordinate2D]] {
-        guard let orbit = orbits.first(where: { "o\($0.name)" == selected })?.orbit else { return [] }
-        var lines: [[CLLocationCoordinate2D]] = [[]]
-        for minute in 0...95 {
-            guard let spot = orbit.ground(at: clock.addingTimeInterval(Double(minute) * 60)) else { continue }
-            if let last = lines[lines.count - 1].last, abs(last.longitude - spot.longitude) > 180 { lines.append([]) }
-            lines[lines.count - 1].append(.init(latitude: spot.latitude, longitude: spot.longitude))
-        }
-        return lines.filter { $0.count > 1 }
+        orbit(of: selected)?.groundPath(from: clock, to: clock.addingTimeInterval(95 * 60), steps: 95).map { $0.map(\.coordinate) } ?? []
     }
 }
 
 private struct PinCard: View {
     let pin: StationMap.Pin
+    var showPass: (() -> Void)?
     let close: () -> Void
 
     var body: some View {
@@ -283,6 +319,7 @@ private struct PinCard: View {
             ForEach(pin.rows, id: \.0) { row in LabeledContent(row.0, value: row.1).font(.footnote) }
             HStack {
                 if let route = pin.route { NavigationLink("More", value: route) }
+                if let showPass { Button("Show pass", systemImage: "scope", action: showPass) }
                 Spacer()
                 if pin.layer == .aprs || pin.layer == .repeaters || pin.layer == .voice {
                     Button("Directions", systemImage: "arrow.triangle.turn.up.right.diamond") {
