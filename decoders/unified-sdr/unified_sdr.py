@@ -191,6 +191,15 @@ def remove_stale_parts(directory, suffix, before, attempts=3, delay_sec=0.5):
                 pass
 
 
+def share_detections_dir():
+    """Let the API, which runs as another user, write sat_windows.json here."""
+    os.makedirs(DET_DIR, exist_ok=True)
+    try:
+        os.chmod(DET_DIR, 0o1777)
+    except OSError as exc:
+        print(f"[STATUS] Cannot open detections to the API: {type(exc).__name__}", flush=True)
+
+
 def clean_up_after_crash():
     """Clear this capture's own orphaned in-progress files from a prior crash.
 
@@ -206,7 +215,7 @@ def clean_up_after_crash():
         # including the publisher's first WAV. Retries overwrite their own
         # remote part by exact name. Never walk the archive for these.
         try:
-            os.makedirs(DET_DIR, exist_ok=True)
+            share_detections_dir()
         except OSError as exc:
             print(f"[STATUS] Cannot prepare detections: {type(exc).__name__}", flush=True)
         return
@@ -350,8 +359,9 @@ class AudioSpool:
 AUDIO_SPOOL = None
 SPOOL_ROOT = os.getenv("AUDIO_SPOOL_DIR", "")
 if not SPOOL_ROOT:
-    for d in (VOICE_DIR, CW_DIR, PAGER_DIR, DET_DIR):
+    for d in (VOICE_DIR, CW_DIR, PAGER_DIR):
         os.makedirs(d, exist_ok=True)
+    share_detections_dir()
 
 
 # Frequency-based output routing — directs recordings to mode-specific

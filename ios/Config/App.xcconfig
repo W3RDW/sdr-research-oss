@@ -1,0 +1,11 @@
+// Put your own values in Config/Local.xcconfig, which git ignores:
+//
+//   DEVELOPMENT_TEAM = ABCDE12345
+//   APP_BUNDLE_ID = com.example.sdr
+//   DEFAULT_SERVER = sdr.example.com
+DEVELOPMENT_TEAM =
+APP_BUNDLE_ID = org.example.sdr
+// Offered on the first screen. A host name, without https://. Empty offers none.
+DEFAULT_SERVER =
+
+#include? "Local.xcconfig"

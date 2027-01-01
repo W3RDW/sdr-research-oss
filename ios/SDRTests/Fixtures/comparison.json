@@ -1,0 +1,6 @@
+{
+ "enabled": true,
+ "poll_seconds": 600,
+ "samples": [],
+ "health_score": null
+}

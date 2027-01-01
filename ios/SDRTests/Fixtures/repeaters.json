@@ -1,0 +1,58 @@
+{
+ "total": 282,
+ "page": 1,
+ "limit": 5,
+ "items": [
+  {
+   "id": 217,
+   "callsign": "Q0ABF",
+   "frequency_hz": 29660000.0,
+   "input_hz": 29560000.0,
+   "pl_tone": 110.9,
+   "location": "Sampletown",
+   "county": "Sampletown",
+   "state": "Kansas",
+   "latitude": 38.5,
+   "longitude": -98.5,
+   "use": "OPEN",
+   "digital_modes": [],
+   "linked_nodes": "IRLP:0 AllStar:0",
+   "last_synced": "2027-01-01T02:30:38.606737",
+   "last_heard": "2026-10-31T10:27:17"
+  },
+  {
+   "id": 7,
+   "callsign": "Q0ABG",
+   "frequency_hz": 51660000.0,
+   "input_hz": 51160000.0,
+   "pl_tone": null,
+   "location": "Sampletown",
+   "county": "Sampletown",
+   "state": "Kansas",
+   "latitude": 38.5,
+   "longitude": -98.5,
+   "use": "OPEN",
+   "digital_modes": [],
+   "linked_nodes": "EchoLink:0 IRLP:0 AllStar:0",
+   "last_synced": "2027-01-01T02:30:38.606737",
+   "last_heard": null
+  },
+  {
+   "id": 8,
+   "callsign": "Q0ABH",
+   "frequency_hz": 53230000.0,
+   "input_hz": 52730000.0,
+   "pl_tone": null,
+   "location": "Sampletown",
+   "county": "Sampletown",
+   "state": "Kansas",
+   "latitude": 38.5,
+   "longitude": -98.5,
+   "use": "OPEN",
+   "digital_modes": [],
+   "linked_nodes": "EchoLink:0 IRLP:0 AllStar:0",
+   "last_synced": "2027-01-01T02:30:38.606737",
+   "last_heard": null
+  }
+ ]
+}

@@ -1,0 +1,58 @@
+{
+ "packets": [
+  {
+   "callsign": "Q0AAD-D",
+   "path": "qAS,Q0AAD",
+   "latitude": null,
+   "longitude": null,
+   "speed_kt": null,
+   "course": null,
+   "altitude_ft": null,
+   "comment": "Sample text",
+   "packet": "Sample text",
+   "is_weather": false,
+   "weather": null,
+   "id": 5216959,
+   "timestamp": "2027-01-01T05:29:24.126394",
+   "frequency_hz": null,
+   "source": "aprs-is"
+  },
+  {
+   "callsign": "Q0AAD-D",
+   "path": "TCPIP*,qAC,Q0AAD-DS",
+   "latitude": 38.5,
+   "longitude": -98.5,
+   "speed_kt": null,
+   "course": null,
+   "altitude_ft": 0,
+   "comment": "Sample text",
+   "packet": "Sample text",
+   "is_weather": false,
+   "weather": null,
+   "id": 5216958,
+   "timestamp": "2027-01-01T05:29:23.928847",
+   "frequency_hz": null,
+   "source": "aprs-is"
+  },
+  {
+   "callsign": "Q0AAE-9",
+   "path": "WIDE1-1,WIDE2-1,qAR,Q0AAF",
+   "latitude": null,
+   "longitude": null,
+   "speed_kt": null,
+   "course": null,
+   "altitude_ft": null,
+   "comment": "Sample text",
+   "packet": "Sample text",
+   "is_weather": false,
+   "weather": null,
+   "id": 5216957,
+   "timestamp": "2027-01-01T05:29:21.811619",
+   "frequency_hz": null,
+   "source": "aprs-is"
+  }
+ ],
+ "total": 18516,
+ "page": 1,
+ "limit": 5
+}

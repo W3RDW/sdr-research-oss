@@ -42,6 +42,7 @@ For Kubernetes, see [`deploy/helm/`](deploy/helm/) or [`deploy/kustomize/`](depl
 sdr-research-oss/
 ├── api/                    FastAPI backend — indexer, search, RepeaterBook, alerts
 ├── ui/                     React/Vite SPA — recordings browser, APRS map, spots map
+├── ios/                    iPhone and iPad app for your server
 ├── decoders/               Containerized signal decoders
 │   ├── unified-sdr/        GNURadio flowgraph: energy detector → FM/CW/APRS slots
 │   ├── aprs/  cw/          multimon-ng wrappers

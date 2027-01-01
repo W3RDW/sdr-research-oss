@@ -1,0 +1,10 @@
+{
+ "hours": 24,
+ "total_spots": 0,
+ "unique_callsigns": 0,
+ "by_mode": {},
+ "by_band": [],
+ "top_callsigns": [],
+ "farthest": [],
+ "by_hour": []
+}

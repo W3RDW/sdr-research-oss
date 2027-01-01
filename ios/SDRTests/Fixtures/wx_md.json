@@ -1,0 +1,12 @@
+{
+ "items": [
+  {
+   "title": "SPC - No MDs are in effect as of Fri Jan  1 02:01:02 UTC 2027",
+   "link": "https://www.spc.noaa.gov/products/md/",
+   "pub_date": "Fri, 01 Jan 2027 02:00:05 +0000",
+   "description": "No Mesoscale Discussions are in effect as of Fri Jan  1 02:01:02 UTC 2027."
+  }
+ ],
+ "count": 1,
+ "fetched_at": "2027-01-01T05:29:37.088849Z"
+}

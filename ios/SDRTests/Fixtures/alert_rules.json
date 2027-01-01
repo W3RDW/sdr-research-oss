@@ -1,0 +1,28 @@
+{
+ "items": [
+  {
+   "id": 4,
+   "rule_type": "keyword",
+   "value": "emergency",
+   "enabled": true,
+   "notes": null,
+   "created_at": "2026-11-04T04:09:14.461800"
+  },
+  {
+   "id": 3,
+   "rule_type": "callsign",
+   "value": "Q0AAA",
+   "enabled": true,
+   "notes": null,
+   "created_at": "2026-11-04T04:09:05.729729"
+  },
+  {
+   "id": 2,
+   "rule_type": "callsign",
+   "value": "Q0AAB",
+   "enabled": true,
+   "notes": null,
+   "created_at": "2026-11-04T04:08:40.526404"
+  }
+ ]
+}

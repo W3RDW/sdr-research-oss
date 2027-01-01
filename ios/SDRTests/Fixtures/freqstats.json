@@ -1,0 +1,163 @@
+{
+ "frequency_hz": 162475000.0,
+ "tolerance_hz": 10000.0,
+ "label": "NOAA WX-4",
+ "frequency_group": "emergency",
+ "frequency_group_label": "Emergency / Safety",
+ "recordings_total": 288,
+ "by_mode": {
+  "voice": 288
+ },
+ "daily_last_30": [
+  {
+   "date": "2026-12-31",
+   "count": 11
+  },
+  {
+   "date": "2026-12-29",
+   "count": 181
+  },
+  {
+   "date": "2026-12-28",
+   "count": 96
+  }
+ ],
+ "by_hour": [
+  {
+   "hour": 0,
+   "count": 7
+  },
+  {
+   "hour": 1,
+   "count": 13
+  },
+  {
+   "hour": 2,
+   "count": 11
+  },
+  {
+   "hour": 3,
+   "count": 10
+  },
+  {
+   "hour": 4,
+   "count": 11
+  },
+  {
+   "hour": 5,
+   "count": 13
+  },
+  {
+   "hour": 6,
+   "count": 18
+  },
+  {
+   "hour": 7,
+   "count": 22
+  },
+  {
+   "hour": 8,
+   "count": 23
+  },
+  {
+   "hour": 9,
+   "count": 26
+  },
+  {
+   "hour": 10,
+   "count": 22
+  },
+  {
+   "hour": 11,
+   "count": 22
+  },
+  {
+   "hour": 12,
+   "count": 23
+  },
+  {
+   "hour": 13,
+   "count": 18
+  },
+  {
+   "hour": 14,
+   "count": 23
+  },
+  {
+   "hour": 15,
+   "count": 5
+  },
+  {
+   "hour": 16,
+   "count": 0
+  },
+  {
+   "hour": 17,
+   "count": 0
+  },
+  {
+   "hour": 18,
+   "count": 0
+  },
+  {
+   "hour": 19,
+   "count": 1
+  },
+  {
+   "hour": 20,
+   "count": 0
+  },
+  {
+   "hour": 21,
+   "count": 1
+  },
+  {
+   "hour": 22,
+   "count": 9
+  },
+  {
+   "hour": 23,
+   "count": 10
+  }
+ ],
+ "top_callsigns": [],
+ "repeaters": [],
+ "recent_recordings": [
+  {
+   "id": 5199566,
+   "mode": "voice",
+   "frequency_hz": 162475000.0,
+   "timestamp": "2026-12-31T14:44:24",
+   "duration_seconds": 7.488625,
+   "has_transcript": true,
+   "frequency_label": "NOAA WX-4",
+   "frequency_group": "emergency",
+   "frequency_group_label": "Emergency / Safety",
+   "signal_db": -11.9
+  },
+  {
+   "id": 5199293,
+   "mode": "voice",
+   "frequency_hz": 162475000.0,
+   "timestamp": "2026-12-31T14:30:24",
+   "duration_seconds": 7.6185,
+   "has_transcript": true,
+   "frequency_label": "NOAA WX-4",
+   "frequency_group": "emergency",
+   "frequency_group_label": "Emergency / Safety",
+   "signal_db": -10.8
+  },
+  {
+   "id": 5198816,
+   "mode": "voice",
+   "frequency_hz": 162475000.0,
+   "timestamp": "2026-12-31T14:07:03",
+   "duration_seconds": 7.661145833333333,
+   "has_transcript": true,
+   "frequency_label": "NOAA WX-4",
+   "frequency_group": "emergency",
+   "frequency_group_label": "Emergency / Safety",
+   "signal_db": -10.4
+  }
+ ]
+}

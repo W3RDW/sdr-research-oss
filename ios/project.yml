@@ -1,0 +1,99 @@
+name: SDR
+options:
+  deploymentTarget:
+    iOS: "18.0"
+  bundleIdPrefix: org.example
+  createIntermediateGroups: true
+# Team, bundle ID and default server; see Config/App.xcconfig.
+configFiles:
+  Debug: Config/App.xcconfig
+  Release: Config/App.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  SDR:
+    type: application
+    platform: iOS
+    sources: [SDR]
+    info:
+      path: SDR/Info.plist
+      properties:
+        CFBundleDisplayName: SDR
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIBackgroundModes: [audio, fetch]
+        BGTaskSchedulerPermittedIdentifiers: [$(APP_BUNDLE_ID).refresh]
+        ITSAppUsesNonExemptEncryption: false
+        SDRDefaultServer: $(DEFAULT_SERVER)
+        NSLocalNetworkUsageDescription: Connects to an SDR server on your own network.
+        NSLocationWhenInUseUsageDescription: Shows your position on the map next to what the station hears.
+        CFBundleURLTypes:
+          - CFBundleURLName: $(APP_BUNDLE_ID)
+            CFBundleURLSchemes: [sdrviewer]
+        # Plain http is allowed only for servers on a private network.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            10.0.0.0/8: {NSExceptionAllowsInsecureHTTPLoads: true}
+            172.16.0.0/12: {NSExceptionAllowsInsecureHTTPLoads: true}
+            192.168.0.0/16: {NSExceptionAllowsInsecureHTTPLoads: true}
+            100.64.0.0/10: {NSExceptionAllowsInsecureHTTPLoads: true}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID)
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SUPPORTS_MACCATALYST: NO
+  SDRTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SDRTests
+        excludes: [Fixtures]
+      - path: SDRTests/Fixtures
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: SDR
+  SDRUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [SDRUITests]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: SDR
+schemes:
+  SDR:
+    build:
+      targets:
+        SDR: all
+        SDRTests: [test]
+        SDRUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets: [SDRTests, SDRUITests]

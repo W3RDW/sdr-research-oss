@@ -1,0 +1,63 @@
+{
+ "fetched_at": "2027-01-01T05:31:27.999529+00:00",
+ "pota": [
+  {
+   "callsign": "Q0ABB",
+   "reference": "US-7128",
+   "name": "Sardis Lake State Recreation Area",
+   "frequency_khz": 7074.0,
+   "mode": "FT8",
+   "location": "Sampletown",
+   "spotted_at": "2027-01-01T05:29:47",
+   "comments": "Sample text"
+  },
+  {
+   "callsign": "Q0ABC",
+   "reference": "US-7911",
+   "name": "Lake Walter F. George Wildlife Management Area",
+   "frequency_khz": 7074.0,
+   "mode": "FT8",
+   "location": "Sampletown",
+   "spotted_at": "2027-01-01T05:30:28",
+   "comments": "Sample text"
+  },
+  {
+   "callsign": "Q0ABD",
+   "reference": "JP-1899",
+   "name": "Kasukabe Yumeno-mori Prefectural Park",
+   "frequency_khz": 7043.0,
+   "mode": "FT8",
+   "location": "Sampletown",
+   "spotted_at": "2027-01-01T05:25:09",
+   "comments": "Sample text"
+  }
+ ],
+ "sota": [
+  {
+   "callsign": "DEPRECATED",
+   "reference": "DEPRECATED",
+   "name": "DEPRECATED",
+   "frequency_khz": null,
+   "mode": "",
+   "spotted_at": "2027-01-01T05:31:30",
+   "comments": "Sample text"
+  }
+ ],
+ "contests": [
+  {
+   "title": "AGB New Year Snowball Contest",
+   "dates": "0000Z-0100Z, Jan 1",
+   "url": "https://www.contestcalendar.com/weeklycontdetails.php?ref=003hxm8i"
+  },
+  {
+   "title": "NCCC FT4 Sprint",
+   "dates": "0100Z-0130Z, Jan 1",
+   "url": "https://www.contestcalendar.com/weeklycontdetails.php?ref=003iiuc5"
+  },
+  {
+   "title": "Weekly RTTY Test",
+   "dates": "0145Z-0215Z, Jan 1",
+   "url": "https://www.contestcalendar.com/weeklycontdetails.php?ref=003ijwxd"
+  }
+ ]
+}
