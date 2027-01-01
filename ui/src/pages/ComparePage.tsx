@@ -43,9 +43,9 @@ function RecordingPicker({
     inputRef.current?.focus();
   }, [searchMode]);
 
-  const { data: results, isFetching } = useQuery({
+  const { data: results, isFetching, error } = useQuery({
     queryKey: ["compare-search", query],
-    queryFn: () => browseFiles({ q: query, limit: 20, page: 1 }),
+    queryFn: ({ signal }) => browseFiles({ q: query, limit: 20, page: 1, include_total: false }, signal),
     enabled: searchMode === "search" && query.length >= 2,
     staleTime: 30_000,
   });
@@ -139,7 +139,8 @@ function RecordingPicker({
                 Searching...
               </div>
             )}
-            {!isFetching && query.length >= 2 && filteredItems.length === 0 && (
+            {error && <p role="status" className="text-amber-300 text-sm">Recording search unavailable.</p>}
+            {!isFetching && !error && query.length >= 2 && filteredItems.length === 0 && (
               <div className="text-gray-500 text-sm py-4 text-center">
                 No recordings found
               </div>

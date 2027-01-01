@@ -106,10 +106,29 @@ def test_filtered_delete_scope_and_count_guard():
 
 def test_machine_status_requires_real_heartbeat(monkeypatch):
     monkeypatch.setattr(admin, "_SDR_HEALTH_CACHE", {})
-    monkeypatch.setattr(admin, "_read_heartbeat_timestamp", lambda band: time.time() - 360 if band == "hf-rtl" else None)
+    monkeypatch.setattr(admin, "_read_heartbeat", lambda band: (time.time() - 360, None) if band == "hf-rtl" else None)
     monkeypatch.setattr(admin, "_newest_recording_mtime", lambda **kw: time.time() - 360)
     assert admin.get_sdr_health("hf-rtl")["source"] == "heartbeat"
     assert admin.get_sdr_health("2m")["source"] == "recording"
+
+
+def test_only_public_voice_counts_leave_the_heartbeat(tmp_path, monkeypatch):
+    path = tmp_path / "sdr_heartbeat_hf-rtl.json"
+    monkeypatch.setattr(admin, "_SDR_HEARTBEAT_FILES", {"hf-rtl": path})
+    monkeypatch.setattr(admin, "_SDR_HEALTH_CACHE", {})
+    counts = {"queued": 2, "short": 4, "noise": 18, "failed": 0}
+    beat = {"timestamp": time.time(), "capture_id": "hf-rtl", "recent_cw": ["internal.wav"],
+            "voice_attempts": {**counts, "extra": "internal"}}
+    path.write_text(json.dumps(beat))
+    health = admin.get_sdr_health("hf-rtl")
+    assert health["healthy"] and health["voice_attempts"] == counts
+    assert "internal" not in json.dumps(health)
+    assert "voice_attempts" not in admin.get_sdr_health()
+    for invalid in [None, {}, {**counts, "queued": -5}, {**counts, "noise": True}]:
+        admin._SDR_HEALTH_CACHE.clear()
+        path.write_text(json.dumps({**beat, "voice_attempts": invalid}))
+        health = admin.get_sdr_health("hf-rtl")
+        assert health["healthy"] and "voice_attempts" not in health
 
 
 def test_llm_thinking_and_invalid_json_are_not_tags(monkeypatch):

@@ -33,9 +33,10 @@ function CallsignPage() {
   // Strip SSID suffix (e.g. W1AW-8 → W1AW) for external lookups
   const baseCs = cs.replace(/-\w+$/, "");
 
-  const { data: info, isLoading: infoLoading } = useQuery({
+  const { data: info, error: infoError, refetch: retryInfo, isFetching: fetchingInfo } = useQuery({
     queryKey: ["callsign-info", cs],
     queryFn: () => getCallsignInfo(cs),
+    retry: false,
     enabled: !!cs,
     staleTime: 5 * 60 * 1000,
   });
@@ -75,7 +76,15 @@ function CallsignPage() {
       </div>
 
       {/* Operator info card */}
-      {!infoLoading && info && (
+      {infoError && (
+        <p role="status" className="mb-4 text-sm text-amber-300">
+          {info ? "Couldn’t refresh the callsign summary." : "Callsign summary unavailable."}{" "}
+          <button className="underline" onClick={() => void retryInfo()} disabled={fetchingInfo}>
+            Retry summary
+          </button>
+        </p>
+      )}
+      {info && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
           {/* Stats */}
           <div className="bg-gray-800 rounded-lg p-4">

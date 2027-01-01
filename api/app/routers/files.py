@@ -10,7 +10,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse, FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import desc, func, or_, text as sql_text
-from sqlalchemy.orm import Session
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session, defer
 
 from ..database import get_db
 from ..models import CallsignInfo, Recording, Repeater
@@ -119,6 +120,37 @@ def _with_audio_path(query):
     return query.filter(Recording.audio_path.isnot(None), Recording.audio_path != "")
 
 
+def _callsign_match(normalized: str):
+    # normalize_callsign gives us only A-Z and 0-9. Match the same substring
+    # through punctuation/whitespace without rewriting every transcript.
+    if len(normalized) > 20:
+        raise HTTPException(status_code=422, detail="Callsign is too long")
+    return func.upper(Recording.transcript).regexp_match("[^A-Z0-9]*".join(normalized))
+
+
+def _archive_read(db: Session, read, *, optional_count: bool = False):
+    """Bound these read-only requests without changing the pooled connection."""
+    try:
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(
+                sql_text("SELECT set_config('statement_timeout', :timeout, true)"),
+                {"timeout": "1s" if optional_count else "6s"},
+            )
+        return read()
+    except DBAPIError as exc:
+        # SQLSTATE 57014 also covers explicit cancellations by an operator.
+        code = getattr(exc.orig, "pgcode", None) or getattr(exc.orig, "sqlstate", None)
+        if code != "57014" or "statement timeout" not in str(exc.orig).lower():
+            raise
+        db.rollback()
+        if optional_count:
+            return None
+        raise HTTPException(
+            status_code=503, detail="Archive query timed out. Please retry.",
+            headers={"Retry-After": "5"},
+        ) from exc
+
+
 def _apply_recording_filters(
     query,
     mode: Optional[str] = None,
@@ -165,13 +197,7 @@ def _apply_recording_filters(
     if callsign:
         normalized_callsign = normalize_callsign(callsign)
         if normalized_callsign:
-            normalized_transcript = func.regexp_replace(
-                func.upper(func.coalesce(Recording.transcript, "")),
-                "[^A-Z0-9]+",
-                "",
-                "g",
-            )
-            query = query.filter(normalized_transcript.ilike(f"%{normalized_callsign}%"))
+            query = query.filter(_callsign_match(normalized_callsign))
 
     if audio_only:
         query = _with_audio_path(query)
@@ -254,7 +280,10 @@ def browse_files(
     limit: int = Query(50, ge=1, le=500),
     db: Session = Depends(get_db),
 ):
-    """List regular recordings, or only NOAA voice broadcasts with weather_only."""
+    """List regular recordings, or only NOAA voice broadcasts with weather_only.
+
+    Use has_more for pagination. The total is null if omitted or if counting times out.
+    """
     _validate_duration_bounds(duration_min, duration_max)
     if include_preview:
         response.headers["Cache-Control"] = "private, no-store"
@@ -277,20 +306,31 @@ def browse_files(
         weather_only=weather_only,
     )
     query = _browse_scope(query, mode, callsign, tag, repeater)
-    total = query.count() if include_total else None
-    recordings = (
-        query.order_by(desc(Recording.timestamp), desc(Recording.id))
-        .offset((page - 1) * limit)
-        .limit(limit if include_total else limit + 1)
-        .all()
+    offset = (page - 1) * limit
+    page_query = (
+        query.options(defer(Recording.search_vector))
+        .order_by(desc(Recording.timestamp), desc(Recording.id))
+        .offset(offset).limit(limit + 1)
     )
+    recordings = _archive_read(db, page_query.all)
+    has_more = len(recordings) > limit
+    # A timed-out count rolls back the transaction and expires ORM objects.
+    # Finish the page first so it never needs to re-fetch individual rows.
+    items = [_recording_summary(r, include_preview) for r in recordings[:limit]]
+    total = None
+    if include_total:
+        if not has_more and (recordings or offset == 0):
+            total = offset + len(recordings)
+        else:
+            count = query.with_entities(func.count())
+            total = _archive_read(db, count.scalar, optional_count=True)
 
     return {
         "total": total,
-        "has_more": page * limit < total if include_total else len(recordings) > limit,
+        "has_more": has_more,
         "page": page,
         "limit": limit,
-        "items": [_recording_summary(r, include_preview) for r in recordings[:limit]],
+        "items": items,
     }
 
 
@@ -397,41 +437,20 @@ def get_callsign_info(callsign: str, db: Session = Depends(get_db)):
     cs = callsign.strip().upper()
     # Strip SSID (e.g. W1AW-8 → W1AW) for operator DB lookup
     base_cs = re.sub(r"-\w+$", "", cs)
-    info = (
-        db.query(CallsignInfo).filter(CallsignInfo.callsign == cs).first()
-        or db.query(CallsignInfo).filter(CallsignInfo.callsign == base_cs).first()
-    )
+    info = db.get(CallsignInfo, cs)
+    if info is None and cs != base_cs:
+        info = db.get(CallsignInfo, base_cs)
     normalized_cs = normalize_callsign(cs)
     total = 0
     first_heard = None
     last_heard = None
     total_airtime = 0.0
     if normalized_cs:
-        normalized_transcript = func.regexp_replace(
-            func.upper(func.coalesce(Recording.transcript, "")),
-            "[^A-Z0-9]+",
-            "",
-            "g",
-        )
-        base_q = db.query(Recording).filter(
-            normalized_transcript.ilike(f"%{normalized_cs}%")
-        )
-        total = base_q.count()
-        first_heard = (
-            db.query(func.min(Recording.timestamp))
-            .filter(normalized_transcript.ilike(f"%{normalized_cs}%"))
-            .scalar()
-        )
-        last_heard = (
-            db.query(func.max(Recording.timestamp))
-            .filter(normalized_transcript.ilike(f"%{normalized_cs}%"))
-            .scalar()
-        )
-        total_airtime = (
-            db.query(func.sum(Recording.duration_seconds))
-            .filter(normalized_transcript.ilike(f"%{normalized_cs}%"))
-            .scalar()
-        ) or 0.0
+        stats = db.query(
+            func.count(), func.min(Recording.timestamp),
+            func.max(Recording.timestamp), func.sum(Recording.duration_seconds),
+        ).filter(_callsign_match(normalized_cs))
+        total, first_heard, last_heard, total_airtime = _archive_read(db, stats.one)
     return {
         "callsign": cs,
         "operator": {
@@ -444,7 +463,7 @@ def get_callsign_info(callsign: str, db: Session = Depends(get_db)):
         "total_recordings": total,
         "first_heard": first_heard.isoformat() if first_heard else None,
         "last_heard": last_heard.isoformat() if last_heard else None,
-        "total_airtime_seconds": round(total_airtime, 1),
+        "total_airtime_seconds": round(total_airtime or 0.0, 1),
     }
 
 

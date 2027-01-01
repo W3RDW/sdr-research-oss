@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { browseFiles, type Recording } from "../api/client";
+import { RecordingPagination } from "../components/RecordingPagination";
 import { formatDateTime, formatTime } from "../utils/time";
 
 /* ── helpers ─────────────────────────────────────────────────────────── */
@@ -318,8 +319,8 @@ function Lightbox({ captures, selectedIndex, onClose, onNavigate }: LightboxProp
 /* ── Stats Bar ───────────────────────────────────────────────────────── */
 
 interface StatsBarProps {
-  total: number;
-  todayCount: number;
+  total: number | null;
+  todayCount: number | null;
   lastDecode: string | null;
 }
 
@@ -328,11 +329,11 @@ function StatsBar({ total, todayCount, lastDecode }: StatsBarProps) {
     <div className="grid grid-cols-3 gap-3 mb-4">
       <div className="bg-gray-800/60 border border-gray-700 rounded-lg px-4 py-3">
         <p className="text-xs text-gray-500 uppercase tracking-wider">Total Images</p>
-        <p className="text-xl font-bold text-white mt-0.5">{total.toLocaleString()}</p>
+        <p className="text-xl font-bold text-white mt-0.5">{total?.toLocaleString() ?? "—"}</p>
       </div>
       <div className="bg-gray-800/60 border border-gray-700 rounded-lg px-4 py-3">
         <p className="text-xs text-gray-500 uppercase tracking-wider">Today</p>
-        <p className="text-xl font-bold text-green-400 mt-0.5">{todayCount.toLocaleString()}</p>
+        <p className="text-xl font-bold text-green-400 mt-0.5">{todayCount?.toLocaleString() ?? "—"}</p>
       </div>
       <div className="bg-gray-800/60 border border-gray-700 rounded-lg px-4 py-3">
         <p className="text-xs text-gray-500 uppercase tracking-wider">Last Decode</p>
@@ -395,9 +396,8 @@ export default function SStvPage() {
   });
 
   const captures = data?.items ?? [];
-  const total = data?.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(total / limit));
-  const todayCount = todayData?.total ?? 0;
+  const total = data?.total ?? null;
+  const todayCount = todayData?.total ?? null;
   const lastDecode = captures.length > 0 ? captures[0].timestamp : null;
 
   // Auto-refresh
@@ -539,7 +539,7 @@ export default function SStvPage() {
       )}
 
       {/* Empty state */}
-      {!isLoading && !error && captures.length === 0 && (
+      {!isLoading && !error && page === 1 && captures.length === 0 && (
         <div className="text-center py-20">
           <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-gray-800 border border-gray-700 mb-5">
             <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="text-gray-500">
@@ -633,40 +633,12 @@ export default function SStvPage() {
               </button>
             ))}
           </div>
-
-          {/* Pagination */}
-          {totalPages > 1 && (
-            <div className="flex justify-between items-center mt-6 text-sm text-gray-400">
-              <button
-                onClick={() => {
-                  setPage((p) => Math.max(1, p - 1));
-                  setLightboxIndex(null);
-                }}
-                disabled={page <= 1}
-                className="px-4 py-2 rounded bg-gray-800 hover:bg-gray-700 disabled:opacity-30 disabled:cursor-default transition-colors"
-              >
-                Previous
-              </button>
-              <span>
-                Page {page} of {totalPages}
-                <span className="text-gray-600 ml-2">
-                  ({total.toLocaleString()} image{total !== 1 ? "s" : ""})
-                </span>
-              </span>
-              <button
-                onClick={() => {
-                  setPage((p) => Math.min(totalPages, p + 1));
-                  setLightboxIndex(null);
-                }}
-                disabled={page >= totalPages}
-                className="px-4 py-2 rounded bg-gray-800 hover:bg-gray-700 disabled:opacity-30 disabled:cursor-default transition-colors"
-              >
-                Next
-              </button>
-            </div>
-          )}
         </>
       )}
+      <RecordingPagination page={page} data={data} onPageChange={(next) => {
+        setLightboxIndex(null);
+        setPage(next);
+      }} />
 
       {/* Lightbox viewer */}
       {lightboxIndex != null && captures.length > 0 && (

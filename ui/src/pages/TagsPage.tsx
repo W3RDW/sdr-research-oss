@@ -10,6 +10,7 @@ import {
 import { formatDateTime } from "../utils/time";
 import { CallsignLink } from "../components/CallsignLink";
 import { TagLink } from "../components/TagLink";
+import { RecordingPagination } from "../components/RecordingPagination";
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -243,7 +244,7 @@ function TagsPage() {
   });
 
   // Fetch recordings for selected tag
-  const { data: recordings, isLoading: recordingsLoading } = useQuery({
+  const { data: recordings, isLoading: recordingsLoading, error: recordingsError } = useQuery({
     queryKey: ["tag-recordings", selectedTag, page],
     queryFn: () =>
       browseFiles({ tag: selectedTag!, page, limit: pageSize }),
@@ -310,8 +311,6 @@ function TagsPage() {
     }
     setPage(1);
   }
-
-  const totalPages = recordings ? Math.ceil(recordings.total / pageSize) : 0;
 
   // ── Render ────────────────────────────────────────────────────────
 
@@ -477,10 +476,11 @@ function TagsPage() {
               <h2 className="text-lg font-semibold text-white">
                 Recordings tagged &ldquo;{selectedTag}&rdquo;
               </h2>
-              <span className="text-sm text-gray-400">
-                {recordings?.total ?? "..."} result
-                {recordings?.total !== 1 ? "s" : ""}
-              </span>
+              {recordings?.total != null && (
+                <span className="text-sm text-gray-400">
+                  {recordings.total} result{recordings.total !== 1 ? "s" : ""}
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <Link
@@ -507,7 +507,8 @@ function TagsPage() {
             </div>
           )}
 
-          {!recordingsLoading &&
+          {recordingsError && <p role="status" className="text-amber-300 text-sm px-5 py-3">Tagged recordings unavailable.</p>}
+          {!recordingsLoading && !recordingsError && page === 1 &&
             recordings &&
             recordings.items.length === 0 && (
               <div className="text-gray-500 text-sm text-center py-8">
@@ -599,33 +600,11 @@ function TagsPage() {
                     </Link>
                   ))}
                 </div>
-
-                {/* Pagination */}
-                {totalPages > 1 && (
-                  <div className="flex items-center justify-between px-5 py-3 border-t border-gray-700">
-                    <button
-                      disabled={page <= 1}
-                      onClick={() => setPage((p) => Math.max(1, p - 1))}
-                      className="px-3 py-1.5 text-sm rounded bg-gray-700 text-gray-300 hover:bg-gray-600 disabled:opacity-40 disabled:cursor-not-allowed"
-                    >
-                      Previous
-                    </button>
-                    <span className="text-xs text-gray-400">
-                      Page {page} of {totalPages}
-                    </span>
-                    <button
-                      disabled={page >= totalPages}
-                      onClick={() =>
-                        setPage((p) => Math.min(totalPages, p + 1))
-                      }
-                      className="px-3 py-1.5 text-sm rounded bg-gray-700 text-gray-300 hover:bg-gray-600 disabled:opacity-40 disabled:cursor-not-allowed"
-                    >
-                      Next
-                    </button>
-                  </div>
-                )}
               </>
             )}
+          <div className="px-5">
+            <RecordingPagination page={page} data={recordings} onPageChange={setPage} />
+          </div>
         </div>
       )}
     </div>

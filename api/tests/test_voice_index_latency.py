@@ -248,3 +248,33 @@ def test_partial_cw_index_preserves_watermark_retries_and_late_transcripts(tmp_p
     db.add.assert_called_once()
     indexer.update_search_vector.assert_called_once()
     db.rollback.assert_not_called()
+
+
+def test_cw_announcements_survive_failed_listing_without_restarting_walk(tmp_path, monkeypatch):
+    import json
+
+    directory = tmp_path / "audio" / "cw"
+    directory.mkdir(parents=True)
+    status = tmp_path / "detections"
+    status.mkdir()
+    wav = "cw_7020000_1700000000.wav"
+    (status / "sdr_heartbeat_hf.json").write_text(json.dumps(
+        {"capture_id": "hf", "timestamp": time.time(), "recent_cw": [wav]}))
+    listing = Mock(side_effect=OSError("remote I/O failure"))
+    work, sweep = Mock(), Mock()
+    monkeypatch.setattr(indexer._CWListing, "_read", listing)
+    monkeypatch.setattr(indexer, "index_directory", work)
+    monkeypatch.setattr(indexer, "_sweep_pending_transcripts", sweep)
+
+    async def exercise():
+        cw = indexer._CWListing(directory, ["hf"])
+        await cw.index_ready("text", {}, {})
+        await cw.batch
+        assert work.call_args.kwargs["partial"]
+        assert work.call_args.kwargs["listing"][1] == [wav]
+        await cw.index_ready("text", {}, {})
+        await cw.batch
+        assert sweep.call_args.kwargs["recent_cw"]
+        assert work.call_count == listing.call_count == 1
+
+    asyncio.run(exercise())

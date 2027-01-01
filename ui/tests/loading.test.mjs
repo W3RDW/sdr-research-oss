@@ -114,6 +114,17 @@ test("the dashboard reads recent audio without loading the archive or waiting fo
   assert.match(view, /href="\/browse\?audio=1&amp;day=2026-12-29&amp;text=1"/);
 });
 
+test("the dashboard distinguishes rejected signals from retained clips", () => {
+  const client = render(Dashboard, "/");
+  const health = { source: "heartbeat", healthy: true, voice_attempts: { queued: 2, noise: 48, short: 4, failed: 3 } };
+  client.setQueryData(["sdr-health", "2m"], health);
+  const view = markup(Dashboard, client);
+  assert.match(view, /2 queued · 48 filtered as noise · 4 too short/);
+  assert.match(view, /3.*capture failures/);
+  client.setQueryData(["sdr-health", "2m"], { ...health, healthy: false });
+  assert.doesNotMatch(markup(Dashboard, client), /filtered as noise/);
+});
+
 test("a quiet day points listeners to the separate weather archive", () => {
   const client = render(Dashboard, "/");
   client.setQueryData(["recent-recordings", TZ], {
@@ -161,6 +172,50 @@ test("browse requests previews and filters the date link in the station time zon
   assert.match(view, /Synthetic voice sample/);
   assert.match(view, /Next/);
   assert.doesNotMatch(view, /Delete filtered/);
+});
+
+for (const [name, path, key] of [
+  ["HFPage", "/hf", "hfdl-messages"],
+  ["SStvPage", "/sstv", "sstv-captures"],
+  ["TagsPage", "/tags?tag=test", "tag-recordings"],
+]) {
+  test(`${name} uses has_more when the exact count is unavailable`, async () => {
+    const { default: Page } = await vite.ssrLoadModule(`/src/pages/${name}.tsx`);
+    const client = render(Page, path);
+    const query = client.getQueryCache().find({ queryKey: [key], exact: false });
+    const page = { total: null, page: 1, limit: 1, items: [clip], has_more: true };
+    client.setQueryData(query.queryKey, page);
+    const view = markup(Page, client, path).replaceAll("<!-- -->", "");
+    assert.match(view, /<button(?![^>]* disabled=)[^>]*>Next<\/button>/);
+    assert.doesNotMatch(view, /Page 1 of|NaN|>0 (?:frame|result)/);
+    if (name === "SStvPage") assert.match(view, /Total Images<\/p><p[^>]*>—<\/p>/);
+    client.setQueryData(query.queryKey, { ...page, total: 3 });
+    assert.match(markup(Page, client, path), / of 3/);
+    client.setQueryData(query.queryKey, { ...page, has_more: false });
+    assert.doesNotMatch(markup(Page, client, path), />Next<\/button>/);
+  });
+}
+
+test("callsign activity skips counting and stays visible after a summary timeout", async () => {
+  const { default: Callsign } = await vite.ssrLoadModule("/src/pages/CallsignPage.tsx");
+  const Page = () => h(Routes, null, h(Route, { path: "/callsign/:callsign", element: h(Callsign) }));
+  const path = "/callsign/N0TEST";
+  const client = render(Page, path);
+  client.setQueryDefaults(["callsign-info"], { retryOnMount: false });
+  const summary = client.getQueryCache().find({ queryKey: ["callsign-info", "N0TEST"] });
+  summary.setState({ status: "error", error: new Error("timeout") });
+  api.defaults.adapter = async ({ url, params }) => {
+    assert.equal(url, "/files/browse");
+    assert.equal(params.callsign, "N0TEST");
+    assert.equal(params.include_total, false);
+    return { data: { total: null, items: [{ ...clip, frequency_label: "Synthetic channel" }] } };
+  };
+  await client.getQueryCache().find({ queryKey: ["callsign-activity", "N0TEST"] }).fetch();
+  const view = markup(Page, client, path);
+  assert.match(view, /Callsign summary unavailable/);
+  assert.match(view, /Retry summary/);
+  assert.match(view, /Synthetic channel/);
+  assert.doesNotMatch(view, /No recordings found/);
 });
 
 test("transcript is readable before playback even when the duration is missing or invalid", () => {

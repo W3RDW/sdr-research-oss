@@ -97,7 +97,7 @@ export interface RepeaterBrowseParams {
 }
 
 export interface BrowseResponse {
-  total: number;
+  total: number | null;
   has_more: boolean;
   page: number;
   limit: number;
@@ -121,6 +121,7 @@ export async function getRecentAudio(tz: string, signal?: AbortSignal): Promise<
 }
 
 export interface BrowseParams {
+  include_total?: boolean;
   weather_only?: boolean;
   audio_only?: boolean;
   date_tz?: string;
@@ -161,11 +162,7 @@ export interface WaveformData {
   sample_rate: number;
 }
 
-type BrowsePageResult = Omit<BrowseResponse, "total"> & { total: number | null };
-
-export function browseFiles(params: BrowseParams & { include_total: boolean }, signal?: AbortSignal): Promise<BrowsePageResult>;
-export function browseFiles(params: BrowseParams, signal?: AbortSignal): Promise<BrowseResponse>;
-export async function browseFiles(params: BrowseParams, signal?: AbortSignal): Promise<BrowsePageResult> {
+export async function browseFiles(params: BrowseParams, signal?: AbortSignal): Promise<BrowseResponse> {
   const { data } = await api.get("/files/browse", { params, signal });
   return data;
 }
@@ -590,7 +587,7 @@ export async function deleteFrequencyLabel(id: number): Promise<{ deleted: numbe
 // Callsign activity
 export interface CallsignActivityResponse {
   callsign: string;
-  total: number;
+  total: number | null;
   items: Recording[];
 }
 
@@ -599,9 +596,7 @@ export async function getCallsignActivity(
   page = 1,
   limit = 50
 ): Promise<CallsignActivityResponse> {
-  const { data } = await api.get("/files/browse", {
-    params: { callsign, page, limit },
-  });
+  const data = await browseFiles({ callsign, page, limit, include_total: false });
   return { callsign, total: data.total, items: data.items };
 }
 
@@ -661,6 +656,7 @@ export async function updateTranscript(
 
 // SDR health
 export interface SdrHealth {
+  voice_attempts?: { queued: number; noise: number; short: number; failed: number };
   band: "all" | "2m" | "70cm" | "hf-rtl";
   source?: "heartbeat" | "recording" | "pod" | "unknown";
   last_seen_seconds: number | null;

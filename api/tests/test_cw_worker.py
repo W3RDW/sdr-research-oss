@@ -246,3 +246,61 @@ def test_skip_symlink_and_non_regular_wavs(worker):
     (worker.AUDIO_DIR / "nested.wav").mkdir()
     worker.scan_once()
     assert not list(worker.OUT_DIR.iterdir())
+
+
+def test_live_hints_require_fresh_heartbeat_and_plain_cw_basename(worker, tmp_path):
+    import json
+
+    from app.services.indexer import _cw_announcements
+
+    valid = "cw_7030000_1700000000.wav"
+    beat = {"capture_id": "hf", "timestamp": 1700000000, "recent_cw": [
+        "../" + valid, valid, valid + ".part", valid, None, "123.wav", "/tmp/" + valid]}
+    source = tmp_path / "sdr_heartbeat_hf.json"
+    for load in (worker._cw_announcements, _cw_announcements):
+        source.write_text(json.dumps(beat))
+        assert load(tmp_path, ["hf"], 1700000001) == ([valid], True)
+        assert load(tmp_path, ["hf", "missing"], 1700000001) == ([valid], False)
+        assert load(tmp_path, ["hf"], 1700000099) == ([], False)
+        source.write_text("{")
+        assert load(tmp_path, ["hf"], 1700000001) == ([], False)
+
+
+def test_announced_clip_decodes_during_stalled_archive(worker, monkeypatch):
+    import threading
+
+    path = worker.AUDIO_DIR / "cw_7030000_1700000000.wav"
+    write_wav(path, cq())
+    started = threading.Event()
+    resume = threading.Event()
+
+    def stalled(*_):
+        started.set()
+        assert resume.wait(5)
+        raise OSError("remote I/O failure")
+
+    monkeypatch.setattr(worker, "_cw_announcements", lambda *_: ([path.name], True))
+    monkeypatch.setattr(worker.os, "scandir", stalled)
+    thread = threading.Thread(target=worker._archive_scan)
+    thread.start()
+    try:
+        assert started.wait(2)
+        assert worker._scan_announced(["hf"])
+        assert (worker.OUT_DIR / (path.stem + ".txt")).read_text() == "CQ\n"
+    finally:
+        resume.set()
+        thread.join(2)
+
+
+def test_archive_cannot_claim_live_decode_twice(worker, monkeypatch):
+    name = "cw_7030000_1700000000"
+    calls = []
+
+    def reenter(key, folder):
+        calls.append(key)
+        worker._try_decode(key, folder)
+
+    monkeypatch.setattr(worker, "_decode_claimed", reenter)
+    worker._try_decode(name, worker.OUT_DIR)
+    assert calls == [name]
+    assert not worker._active

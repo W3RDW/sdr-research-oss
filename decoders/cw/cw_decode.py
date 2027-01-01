@@ -14,9 +14,12 @@ Algorithm:
   5. Decode dits/dahs and char/word gaps using standard 1:3:7 ratios
      with generous tolerance for QSB and variable sending speed.
 """
+import json
 import os
+import re
 import stat
 import struct
+import threading
 import time
 import wave
 from pathlib import Path
@@ -213,18 +216,38 @@ def _recent(name, cutoff):
         return True
 
 
+_active = set()
+_claim = threading.Lock()
+
+
 def _try_decode(name, out_dir):
+    # A slow directory walk must not hold up delivery notifications. Only
+    # one thread may decode or publish a given file, including a manual retry.
+    with _claim:
+        if name in _active:
+            return
+        _active.add(name)
+    try:
+        _decode_claimed(name, out_dir)
+    finally:
+        with _claim:
+            _active.remove(name)
+
+
+def _decode_claimed(name, out_dir):
     try:
         complete = process_file(Path(AUDIO_DIR) / (name + ".wav"), out_dir / (name + ".txt"))
-        if complete:
-            if len(_checked) >= _CACHE_LIMIT and name not in _checked:
-                _checked.pop(next(iter(_checked)))
-            _checked[name] = True
-        else:
-            _checked.pop(name, None)
+        with _claim:
+            if complete:
+                if len(_checked) >= _CACHE_LIMIT and name not in _checked:
+                    _checked.pop(next(iter(_checked)))
+                _checked[name] = True
+            else:
+                _checked.pop(name, None)
         mark_progress()
     except Exception as exc:
-        _checked.pop(name, None)
+        with _claim:
+            _checked.pop(name, None)
         print(f"Retrying {name}.wav next scan: {type(exc).__name__}", flush=True)
 
 
@@ -260,6 +283,44 @@ def scan_once():
         _recheck_offset = 0
 
 
+def _cw_announcements(directory, sources, now):
+    """Read bounded hints for finalized clips. A missing source requires archive fallback."""
+    names = []
+    healthy = bool(sources)
+    for source in sources:
+        try:
+            with (Path(directory) / f"sdr_heartbeat_{source}.json").open("rb") as stream:
+                beat = json.loads(stream.read(8192))
+            if (not isinstance(beat, dict) or beat.get("capture_id") != source
+                    or not isinstance(beat.get("recent_cw"), list)
+                    or not 0 <= now - float(beat["timestamp"]) <= 60):
+                healthy = False
+                continue
+            for name in reversed(beat["recent_cw"][-96:]):
+                if isinstance(name, str) and re.fullmatch(r"cw_[0-9]{1,10}_[0-9]{10}\.wav", name):
+                    names.append(name)
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            healthy = False
+    return list(dict.fromkeys(names)), healthy
+
+
+def _scan_announced(sources):
+    names, healthy = _cw_announcements("/data/detections", sources, time.time())
+    out = Path(OUT_DIR)
+    for filename in names:
+        name = filename[:-4]
+        if name not in _checked:
+            _try_decode(name, out)
+    return healthy
+
+
+def _archive_scan():
+    try:
+        scan_once()
+    except Exception as exc:
+        print(f"CW archive scan deferred: {type(exc).__name__} errno={getattr(exc, 'errno', None)}", flush=True)
+
+
 def mark_progress():
     """Publish loop progress locally even on quiet bands."""
     path = os.getenv("WORKER_HEARTBEAT_PATH")
@@ -271,13 +332,30 @@ def mark_progress():
 
 def main():
     print(f"CW decoder started — watching {AUDIO_DIR}", flush=True)
+    sources = [s for s in os.getenv("CW_CAPTURE_IDS", "").split(",")
+               if re.fullmatch(r"[A-Za-z0-9_-]+", s)]
+    scan = None
+    next_scan = 0.0
+    next_check = 0.0
     while True:
         try:
-            scan_once()
+            if not sources:
+                scan_once()
+            else:
+                # A local heartbeat must not hide a broken output mount.
+                if time.monotonic() >= next_check:
+                    Path(OUT_DIR).mkdir(parents=True, exist_ok=True)
+                    Path(OUT_DIR).stat()
+                    next_check = time.monotonic() + 60
+                fresh = _scan_announced(sources)
+                if time.monotonic() >= next_scan and not (scan and scan.is_alive()):
+                    scan = threading.Thread(target=_archive_scan, daemon=True)
+                    scan.start()
+                    next_scan = time.monotonic() + (180 if fresh else SLEEP_SEC)
             mark_progress()
         except Exception as exc:
             print(f"Loop error: {exc}", flush=True)
-        time.sleep(SLEEP_SEC)
+        time.sleep(5 if sources else SLEEP_SEC)
 
 
 if __name__ == "__main__":

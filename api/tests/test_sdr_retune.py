@@ -178,7 +178,56 @@ def test_scan_plan_targets_one_receiver_and_cannot_change_storage(tmp_path):
     for invalid in [{"VOICE_DIR": "/tmp"}, {"SCAN_CENTERS": [1294.5]},
                     {"DWELL_CENTER_HZ": -5}, {"PRIORITY_FM_HZ": [146.52]},
                     {"SSB_DIALS": {"7650000": [7268000, "AM"]}}, {"VOICE_FILTER": "false"},
+                    {"SSB_SEARCH": "false"},
                     {"FFT_INTERVAL": 0}, {"SCAN_DURATIONS_SEC": {"2": 30}}]:
         file.write_text(json.dumps({"70cm": invalid}))
         with pytest.raises(ValueError):
             load(tmp_path, "70cm")
+
+
+def test_priority_recorders_cannot_be_disabled_by_noise_guard():
+    path = Path(__file__).resolve().parents[2] / "decoders/unified-sdr/unified_sdr.py"
+    cls = next(n for n in ast.parse(path.read_text()).body
+               if isinstance(n, ast.ClassDef) and n.name == "FFTDetector")
+    scope = dict(threading=threading, time=time, NOISE_GUARD_ROLLOVERS=3, NOISE_GUARD_COOLDOWN_SEC=1800)
+    exec(compile(ast.Module(body=[cls], type_ignores=[]), str(path), "exec"), scope)
+    tb = Mock(dyn_cw=[], dyn_acars=[])
+    protected = dict(freq=146880000, priority=True, recorder=Mock(consecutive_rollovers=3))
+    noise = dict(freq=146110000, priority=False, recorder=Mock(consecutive_rollovers=0))
+    noise["recorder"].sustained_fm_noise.return_value = True
+    tb.dyn_fm = [protected, noise]
+    detector = scope["FFTDetector"](tb, None)
+    detector._noise_guard()
+    assert set(detector.noise_blocklist) == {146110000}
+    assert detector.noise_blocklist[146110000] <= time.time() + 15
+    tb._free_fm_slot.assert_called_once_with(noise)
+
+
+def test_search_sideband_is_limited_to_phone_and_avoids_priority_targets():
+    import numpy as np
+
+    path = Path(__file__).resolve().parents[2] / "decoders/unified-sdr/unified_sdr.py"
+    nodes = [n for n in ast.parse(path.read_text()).body
+             if (isinstance(n, ast.FunctionDef) and n.name == "find_sideband")
+             or (isinstance(n, ast.Assign) and n.targets[0].id == "PHONE_WINDOWS")]
+    scope = {"np": np}
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), scope)
+    select = scope["find_sideband"]
+    for center, dial, sign in [(7650000, 7230000, -1), (14600000, 14250000, 1),
+                               (18650000, 18140000, 1), (21650000, 21300000, 1),
+                               (25050000, 24950000, 1), (50507500, 50125000, 1)]:
+        freqs = center + np.arange(-8192, 8192) * 2400000 / 16384
+        frame = np.ones(len(freqs))
+        assert select(center, freqs, frame, None) is None
+        frame[abs(freqs - dial) < 350] = 50000
+        assert select(center, freqs, frame, None) is None
+        frame[:] = 1
+        audio = (freqs - dial) * sign
+        frame[(audio > 280) & (audio < 2970)] = 20
+        expected = (dial, "USB" if sign == 1 else "LSB")
+        assert select(center, freqs, frame, None) == expected
+        assert select(center, freqs, frame, expected) is None
+    for center in (162707500, 10600000, 52507500):
+        freqs = center + np.arange(-8192, 8192) * 2400000 / 16384
+        frame = np.where(abs(freqs - center - 52000) < 1250, 1e6, 1.0)
+        assert select(center, freqs, frame, None) is None
