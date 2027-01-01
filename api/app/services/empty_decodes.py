@@ -17,6 +17,7 @@ from .indexer import decoded_text, is_aprs_frequency_hz, is_weather_frequency_hz
 from .metrics import indexer_files_deleted
 from .transcript_status import CW_NO_DECODE, VOICE_NO_SPEECH
 from .transcription import unlink_artifact, voice_retry_marker_path
+from .weather_retention import run_weather_retention
 
 _PAGE = 1024
 _BATCH = 8
@@ -199,7 +200,11 @@ async def run_empty_decode_cleanup():
             await asyncio.sleep(30)
 
 
+async def _run_worker():
+    await asyncio.gather(run_empty_decode_cleanup(), run_weather_retention())
+
+
 if __name__ == "__main__":
     if not settings.auto_delete_empty_decodes:
         raise SystemExit("Set AUTO_DELETE_EMPTY_DECODES=true to enable cleanup")
-    asyncio.run(run_empty_decode_cleanup())
+    asyncio.run(_run_worker())
