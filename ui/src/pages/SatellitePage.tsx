@@ -1,68 +1,21 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import * as sat from "satellite.js";
+import { Link } from "react-router-dom";
 import {
   getSatellitePasses,
   getStationCenter,
-  type SatelliteTleEntry,
   type SatelliteFrequencyInfo,
 } from "../api/client";
+import {
+  SAT_COLORS, azimuthToCompass, computeCurrentPosition, passAddress, predictPasses,
+  type CurrentPosition, type Pass,
+} from "../utils/satellites";
 
 /* ── Constants ────────────────────────────────────────────────────────── */
 
 const TZ = "America/New_York";
 
-const SAT_COLORS: Record<number, string> = {
-  25544: "#22d3ee", // ISS
-  48274: "#fb923c", // CSS
-  25338: "#86efac", // NOAA-15
-  28654: "#c084fc", // NOAA-18
-  33591: "#86efac", // NOAA-19
-  43013: "#f472b6", // NOAA-20
-  43017: "#facc15", // AO-91
-  27607: "#f87171", // SO-50
-  7530: "#a78bfa",  // AO-7
-  54684: "#38bdf8", // TEVEL-3
-};
-
-const DEG2RAD = Math.PI / 180;
-const RAD2DEG = 180 / Math.PI;
-
-/* ── Types ────────────────────────────────────────────────────────────── */
-
-interface Pass {
-  satellite: string;
-  norad_id: number;
-  aos: Date;
-  los: Date;
-  max_elevation: number;
-  duration_minutes: number;
-  aos_azimuth: number;
-  los_azimuth: number;
-  direction: string;
-  frequencies: SatelliteFrequencyInfo[];
-}
-
-interface CurrentPosition {
-  name: string;
-  norad_id: number;
-  latitude: number;
-  longitude: number;
-  altitude_km: number;
-  velocity_kms: number;
-  elevation: number;
-  azimuth: number;
-  in_range: boolean;
-  frequencies: SatelliteFrequencyInfo[];
-}
-
 /* ── Helpers ──────────────────────────────────────────────────────────── */
-
-function azimuthToCompass(deg: number): string {
-  const dirs = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
-                "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
-  return dirs[Math.round(deg / 22.5) % 16];
-}
 
 function formatTime(d: Date): string {
   return d.toLocaleTimeString("en-US", { timeZone: TZ, hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -90,176 +43,20 @@ function elevationBgColor(maxEl: number): string {
   return "bg-gray-800/50 border-gray-700/40";
 }
 
-/** Compute look angle (elevation, azimuth) from observer to satellite. */
-function lookAngle(
-  obsLat: number, obsLng: number, obsAlt: number,
-  satEci: sat.EciVec3<number>, gmst: number
-): { elevation: number; azimuth: number } {
-  const observerGd = {
-    longitude: obsLng * DEG2RAD,
-    latitude: obsLat * DEG2RAD,
-    height: obsAlt / 1000, // km
-  };
-  const positionEcf = sat.eciToEcf(satEci, gmst);
-  const lookAngles = sat.ecfToLookAngles(observerGd, positionEcf);
-  return {
-    elevation: lookAngles.elevation * RAD2DEG,
-    azimuth: lookAngles.azimuth * RAD2DEG,
-  };
-}
-
-/** Predict passes for a single satellite over the given time window. */
-function predictPasses(
-  tle: SatelliteTleEntry,
-  stationLat: number,
-  stationLng: number,
-  hours: number,
-  minElevation: number,
-): Pass[] {
-  const satrec = sat.twoline2satrec(tle.tle_line1, tle.tle_line2);
-  const passes: Pass[] = [];
-
-  const now = new Date();
-  const end = new Date(now.getTime() + hours * 3600_000);
-  const stepMs = 30_000; // 30 seconds
-  const fineStepMs = 5_000; // 5 seconds for refining AOS/LOS
-
-  let inPass = false;
-  let passStart: Date | null = null;
-  let passMaxEl = 0;
-  let passAosAz = 0;
-  let passLosAz = 0;
-  let prevEl = -90;
-
-  for (let t = now.getTime(); t <= end.getTime(); t += stepMs) {
-    const d = new Date(t);
-    const pv = sat.propagate(satrec, d);
-    if (!pv || !pv.position || typeof pv.position === "boolean") continue;
-
-    const gmst = sat.gstime(d);
-    const { elevation, azimuth } = lookAngle(
-      stationLat, stationLng, 0,
-      pv.position as sat.EciVec3<number>, gmst
-    );
-
-    if (!inPass && elevation > 0 && prevEl <= 0) {
-      // Satellite just rose -- refine AOS
-      inPass = true;
-      passMaxEl = elevation;
-      // Refine AOS by stepping back
-      let aosTime = t;
-      for (let ft = t - stepMs; ft < t; ft += fineStepMs) {
-        const fd = new Date(ft);
-        const fpv = sat.propagate(satrec, fd);
-        if (!fpv || !fpv.position || typeof fpv.position === "boolean") continue;
-        const fgmst = sat.gstime(fd);
-        const fla = lookAngle(stationLat, stationLng, 0, fpv.position as sat.EciVec3<number>, fgmst);
-        if (fla.elevation > 0) {
-          aosTime = ft;
-          break;
-        }
-      }
-      passStart = new Date(aosTime);
-      passAosAz = azimuth;
-    } else if (inPass) {
-      if (elevation > passMaxEl) {
-        passMaxEl = elevation;
-      }
-      if (elevation <= 0 && prevEl > 0) {
-        // Satellite just set -- refine LOS
-        let losTime = t;
-        for (let ft = t - stepMs; ft < t; ft += fineStepMs) {
-          const fd = new Date(ft);
-          const fpv = sat.propagate(satrec, fd);
-          if (!fpv || !fpv.position || typeof fpv.position === "boolean") continue;
-          const fgmst = sat.gstime(fd);
-          const fla = lookAngle(stationLat, stationLng, 0, fpv.position as sat.EciVec3<number>, fgmst);
-          if (fla.elevation <= 0) {
-            losTime = ft;
-            break;
-          }
-        }
-        passLosAz = azimuth;
-        const los = new Date(losTime);
-        const durationMin = (los.getTime() - passStart!.getTime()) / 60_000;
-
-        if (passMaxEl >= minElevation && durationMin > 0.5) {
-          passes.push({
-            satellite: tle.name,
-            norad_id: tle.norad_id,
-            aos: passStart!,
-            los,
-            max_elevation: Math.round(passMaxEl * 10) / 10,
-            duration_minutes: Math.round(durationMin * 10) / 10,
-            aos_azimuth: Math.round(passAosAz),
-            los_azimuth: Math.round(passLosAz),
-            direction: `${azimuthToCompass(passAosAz)}-${azimuthToCompass(passLosAz)}`,
-            frequencies: tle.frequencies,
-          });
-        }
-
-        inPass = false;
-        passStart = null;
-        passMaxEl = 0;
-      }
-    }
-
-    prevEl = elevation;
-  }
-
-  return passes;
-}
-
-/** Compute current position for a satellite. */
-function computeCurrentPosition(
-  tle: SatelliteTleEntry,
-  stationLat: number,
-  stationLng: number,
-): CurrentPosition | null {
-  try {
-    const satrec = sat.twoline2satrec(tle.tle_line1, tle.tle_line2);
-    const now = new Date();
-    const pv = sat.propagate(satrec, now);
-    if (!pv || !pv.position || typeof pv.position === "boolean") return null;
-
-    const gmst = sat.gstime(now);
-    const geo = sat.eciToGeodetic(pv.position as sat.EciVec3<number>, gmst);
-    const latitude = sat.degreesLat(geo.latitude);
-    const longitude = sat.degreesLong(geo.longitude);
-    if (!isFinite(latitude) || !isFinite(longitude)) return null;
-
-    const vel = pv.velocity;
-    const speed = !vel || typeof vel === "boolean"
-      ? 0
-      : Math.sqrt(
-          (vel as sat.EciVec3<number>).x ** 2 +
-          (vel as sat.EciVec3<number>).y ** 2 +
-          (vel as sat.EciVec3<number>).z ** 2
-        );
-
-    const { elevation, azimuth } = lookAngle(
-      stationLat, stationLng, 0,
-      pv.position as sat.EciVec3<number>, gmst
-    );
-
-    return {
-      name: tle.name,
-      norad_id: tle.norad_id,
-      latitude,
-      longitude,
-      altitude_km: geo.height,
-      velocity_kms: speed,
-      elevation: Math.round(elevation * 10) / 10,
-      azimuth: Math.round(azimuth * 10) / 10,
-      in_range: elevation > 0,
-      frequencies: tle.frequencies,
-    };
-  } catch {
-    return null;
-  }
-}
-
 /* ── Components ───────────────────────────────────────────────────────── */
+
+/** A satellite's name, opening its pass on the map. */
+function MapLink({ pass, children }: { pass: Pass; children: ReactNode }) {
+  return (
+    <Link
+      to={`/map?${new URLSearchParams(passAddress(pass))}`}
+      title={`Show the ${formatTime(pass.aos)} pass on the map`}
+      className="underline decoration-dotted underline-offset-4 hover:decoration-solid"
+    >
+      {children}
+    </Link>
+  );
+}
 
 function PassQualityBadge({ maxEl }: { maxEl: number }) {
   if (maxEl >= 45) {
@@ -408,7 +205,7 @@ function SatellitePage() {
                   <div>
                     <span className="text-gray-400 block text-xs">Satellite</span>
                     <span className="font-semibold" style={{ color: SAT_COLORS[nextPass.norad_id] ?? "#fff" }}>
-                      {nextPass.satellite}
+                      <MapLink pass={nextPass}>{nextPass.satellite}</MapLink>
                     </span>
                   </div>
                   <div>
@@ -480,7 +277,7 @@ function SatellitePage() {
                                 className="inline-block w-2 h-2 rounded-full mr-2"
                                 style={{ backgroundColor: SAT_COLORS[p.norad_id] ?? "#888" }}
                               />
-                              <span className="font-medium">{p.satellite}</span>
+                              <span className="font-medium"><MapLink pass={p}>{p.satellite}</MapLink></span>
                               {isActive && (
                                 <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded text-xs font-bold bg-green-700/60 text-green-300 animate-pulse">
                                   LIVE

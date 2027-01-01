@@ -9,6 +9,7 @@ Plug in an RTL-SDR (or Airspy, or RX888), point it at a band, and get:
 - **Local transcription** with Whisper or a Nemotron adapter, including retries and model provenance
 - **AI tagging** of transcripts via local Ollama (optional)
 - **APRS map** with great-circle paths from packet decoder
+- **Satellite passes** on the map: the path, when it rises and sets, and where the station can hear it
 - **FT8 / WSPR spot logging** with worldwide map
 - **RepeaterBook integration** — every recording matched to its repeater
 - **Searchable web UI** (React) with audio playback, waveform/spectrogram, callsign lookup
