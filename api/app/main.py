@@ -85,7 +85,8 @@ async def lifespan(app: FastAPI):
         """))
         ensure_recordings_schema(_conn)
         _conn.commit()
-    tasks = [asyncio.create_task(run_indexer()), asyncio.create_task(run_repeater_sync())]
+    tasks = [asyncio.create_task(run_indexer()), asyncio.create_task(run_repeater_sync()),
+             asyncio.create_task(stats.run_stats_warmer())]
     if settings.auto_delete_empty_decodes:
         tasks.append(asyncio.create_task(run_empty_decode_cleanup()))
     yield

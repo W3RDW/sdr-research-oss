@@ -3,13 +3,14 @@ from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Event
+import time
 
 import pytest
 from fastapi import Response
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session
 
-from app.routers import stats
+from app.routers import files, stats
 
 
 @pytest.fixture
@@ -157,3 +158,53 @@ def test_shared_frequency_computation_and_retry(monkeypatch, fails):
     assert not stats._frequency_inflight
     assert request(100) == {"tolerance_hz": 100}
     assert calls == ([100, 200, 100] if fails else [100, 200])
+
+
+def test_stale_stats_and_tags_never_wait_for_the_refresh(db_and_queries, monkeypatch):
+    db, statements = db_and_queries
+    db.execute(text("""INSERT INTO recordings (id, mode, ai_tags) VALUES
+        (1, 'voice', '["W1AW","APRS"]'), (2, 'voice', '["W1AW"]')"""))
+    # Without a snapshot only the grouped tag query runs.
+    assert files.list_tags(limit=1, db=db) == {"tags": [{"tag": "W1AW", "count": 2}]}
+    assert len(statements) == 1 and "GROUP BY" in statements[0]
+
+    first = stats.get_stats(Response(), db)
+    started, release = Event(), Event()
+
+    class Session_:
+        def __enter__(self):
+            started.set()
+            assert release.wait(5)
+            return db
+
+        def __exit__(self, *_):
+            return False
+
+    monkeypatch.setattr(stats, "SessionLocal", Session_)
+    monkeypatch.setattr(stats, "_compute_stats", lambda _: stats._cache.update(
+        data={"total_recordings": 99}, ts=time.monotonic()))
+    stats._cache["ts"] -= stats._CACHE_TTL
+    statements.clear()
+    try:
+        assert stats.get_stats(Response(), db) is first
+        assert started.wait(5)
+        assert stats.get_stats(Response(), db) is first
+        assert files.list_tags(limit=5, db=db)["tags"][0] == {"tag": "W1AW", "count": 2}
+        assert statements == []
+    finally:
+        release.set()
+    with stats._cache_lock:  # wait for the background refresh
+        pass
+    assert stats.get_stats(Response(), db) == {"total_recordings": 99}
+
+
+def test_failed_refresh_keeps_the_snapshot_and_frees_the_lock(monkeypatch):
+    monkeypatch.setattr(stats, "_cache", {"data": {"ok": 1}, "ts": 0.0})
+
+    def broken():
+        raise RuntimeError("database is down")
+
+    monkeypatch.setattr(stats, "SessionLocal", broken)
+    stats._refresh_snapshot()
+    assert stats._cache["data"] == {"ok": 1}
+    assert not stats._cache_lock.locked()

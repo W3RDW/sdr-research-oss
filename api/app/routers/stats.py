@@ -1,3 +1,4 @@
+import asyncio
 import threading
 import time
 from collections import Counter, OrderedDict
@@ -8,7 +9,7 @@ from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import extract, func, text
 from sqlalchemy.orm import Session
 
-from ..database import get_db
+from ..database import SessionLocal, get_db
 from ..models import Recording, Repeater
 from ..services.known_freqs import classify_frequency_group, frequency_group_label
 from ..services.tagging import is_valid_callsign, parse_ai_tags
@@ -61,30 +62,74 @@ except Exception as _e:
 
 _cache: dict = {}
 _CACHE_TTL = 60.0  # seconds
+# Recompute this often even when nobody is looking, so the first visitor after
+# a quiet spell gets recent numbers instead of waiting for them.
+_WARM_INTERVAL = 600.0
 _cache_lock = threading.Lock()
 
 
-# Sync `def` on purpose: FastAPI runs it in the threadpool, so the ~4 s of
-# full-table aggregation on a large recordings table cannot freeze the event
-# loop (which stalls every other request in the app). The lock makes the
-# recompute single-flight; concurrent callers get the previous snapshot.
+def _is_fresh():
+    return bool(_cache.get("ts")) and time.monotonic() - _cache["ts"] < _CACHE_TTL
+
+
+def _refresh_snapshot():
+    """Recompute the snapshot, unless another thread already is."""
+    if not _cache_lock.acquire(blocking=False):
+        return
+    try:
+        if not _is_fresh():
+            with SessionLocal() as db:
+                _compute_stats(db)
+    except Exception as exc:
+        print(f"[stats] refresh failed: {exc}")
+    finally:
+        _cache_lock.release()
+
+
+def _refresh_in_background():
+    if not _cache_lock.locked():
+        threading.Thread(target=_refresh_snapshot, name="stats-refresh", daemon=True).start()
+
+
+async def run_stats_warmer():
+    while True:
+        await asyncio.to_thread(_refresh_snapshot)
+        await asyncio.sleep(_WARM_INTERVAL)
+
+
+# Sync `def` on purpose: FastAPI runs it in the threadpool, so the full-table
+# aggregation cannot freeze the event loop (which stalls every other request in
+# the app). Only the first call after boot waits; later ones get the previous
+# snapshot while one background thread recomputes it.
 @router.get("")
 def get_stats(response: Response, db: Session = Depends(get_db)):
     response.headers["Cache-Control"] = "public, max-age=60"
-    now = time.monotonic()
-    if _cache.get("ts") and now - _cache["ts"] < _CACHE_TTL:
-        return _cache["data"]
+    if _cache.get("data") is None:
+        with _cache_lock:
+            if _cache.get("data") is None:
+                return _compute_stats(db)
+    elif not _is_fresh():
+        _refresh_in_background()
+    return _cache["data"]
 
-    # Block only when there is no snapshot at all (first call after boot);
-    # otherwise serve the stale snapshot while one thread recomputes.
-    if not _cache_lock.acquire(blocking=_cache.get("data") is None):
-        return _cache["data"]
-    try:
-        if _cache.get("ts") and time.monotonic() - _cache["ts"] < _CACHE_TTL:
-            return _cache["data"]
-        return _compute_stats(db)
-    finally:
-        _cache_lock.release()
+
+def _query_tag_counts(db: Session):
+    return _count_grouped_tags(
+        db.query(Recording.ai_tags, func.count(Recording.id))
+        .filter(Recording.ai_tags.isnot(None))
+        .group_by(Recording.ai_tags)
+        .yield_per(1000)
+    )
+
+
+def tag_counts(db: Session) -> Counter:
+    """Recordings per tag, from the dashboard snapshot when there is one."""
+    counts = _cache.get("tags")
+    if counts is None:
+        return _query_tag_counts(db)
+    if not _is_fresh():
+        _refresh_in_background()
+    return counts
 
 
 def _time_histograms(base_q):
@@ -135,12 +180,7 @@ def _compute_stats(db: Session):
     labeled_recordings = sum(row.labeled for row in mode_rows)
     daily, by_hour = _time_histograms(db.query(Recording))
 
-    tag_counter = _count_grouped_tags(
-        db.query(Recording.ai_tags, func.count(Recording.id))
-        .filter(Recording.ai_tags.isnot(None))
-        .group_by(Recording.ai_tags)
-        .yield_per(1000)
-    )
+    tag_counter = _query_tag_counts(db)
     top_tags = [
         {"tag": tag, "count": count}
         for tag, count in tag_counter.most_common(20)
@@ -228,6 +268,7 @@ def _compute_stats(db: Session):
         "by_hour": by_hour,
         "top_callsigns": top_callsigns,
     }
+    _cache["tags"] = tag_counter
     _cache["data"] = result
     _cache["ts"] = time.monotonic()
     return result
