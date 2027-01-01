@@ -594,7 +594,8 @@ function WeatherRadioPanel() {
   const query = (mode: "voice" | "eas") => ({
     queryKey: ["weather-radio", mode],
     queryFn: ({ signal }: { signal: AbortSignal }) => browseFiles({
-      mode, frequency_min: 162400000, frequency_max: 162550000,
+      mode, frequency_min: 162397000, frequency_max: 162553000,
+      weather_only: mode === "voice" || undefined,
       limit: 3, include_preview: true, include_total: false, has_transcript: mode === "eas" ? true : undefined,
     }, signal),
     refetchInterval: 60_000,
@@ -617,6 +618,9 @@ function WeatherRadioPanel() {
                 : clip.transcript_status === "pending" ? "Transcription pending" : "Audio only"}</div>
             </Link>
           ))}
+      <Link to="/weather/radio" className="inline-block py-2 text-xs text-green-400 hover:underline">
+        All NOAA broadcasts and transcripts &rarr;
+      </Link>
       <h4 className="mt-2 text-xs font-semibold">SAME header history</h4>
       {events.isError ? <p>Header history unavailable.</p> : events.isPending
         ? <p>Checking headers…</p> : !events.data.items.length

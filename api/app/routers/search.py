@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import Recording
 from ..services.known_freqs import classify_frequency_group, frequency_group_label
+from ..services.transcript_status import recording_feed_sql, same_feed_sql
 from ..services.tagging import extract_callsign_tags, normalize_callsign, parse_ai_tags
 
 router = APIRouter()
@@ -59,7 +60,7 @@ def search_text(
             search_query,
             "StartSel=<mark>, StopSel=</mark>, MaxWords=50, MinWords=20",
         ).label("headline"),
-    ).filter(Recording.search_vector.op("@@")(search_query))
+    ).filter(Recording.search_vector.op("@@")(search_query), recording_feed_sql())
 
     if mode:
         query = query.filter(Recording.mode == mode)
@@ -230,6 +231,7 @@ def search_similar(
         .filter(
             Recording.search_vector.op("@@")(search_query),
             Recording.id != recording_id,
+            same_feed_sql(rec),
         )
         .order_by(text("rank DESC"))
         .limit(limit)

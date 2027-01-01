@@ -5,6 +5,8 @@ from typing import Optional
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import StreamingResponse
 
+from ..services.known_freqs import is_weather_frequency_hz
+
 router = APIRouter()
 
 _subscribers: list[asyncio.Queue] = []
@@ -25,11 +27,14 @@ def _matches_filters(
     frequency_min: Optional[int],
     frequency_max: Optional[int],
     callsign: Optional[str],
+    include_weather: bool = False,
 ) -> bool:
     """Return True if the event data passes all supplied filters."""
     if mode and data.get("mode") != mode:
         return False
     freq = data.get("frequency_hz")
+    if not include_weather and data.get("mode") == "voice" and is_weather_frequency_hz(freq):
+        return False
     if frequency_min is not None:
         if freq is None or freq < frequency_min:
             return False
@@ -47,6 +52,7 @@ def _matches_filters(
 @router.get("/stream")
 async def recordings_stream(
     request: Request,
+    include_weather: bool = False,
     mode: Optional[str] = Query(None, description="Filter by mode (voice, cw, aprs, ft8, etc.)"),
     frequency_min: Optional[int] = Query(None, description="Minimum frequency in Hz"),
     frequency_max: Optional[int] = Query(None, description="Maximum frequency in Hz"),
@@ -55,6 +61,8 @@ async def recordings_stream(
     """
     Server-Sent Events stream of new recordings as they are indexed.
 
+    Set include_weather=true to also receive NOAA voice events for an opt-in scanner.
+
     Optional query-parameter filters:
     - **mode** — only emit events for this mode (voice, cw, aprs, ft8, etc.)
     - **frequency_min** / **frequency_max** — only emit events within this frequency range (Hz)
@@ -62,7 +70,6 @@ async def recordings_stream(
 
     Example: ``/api/v1/events/stream?mode=voice&frequency_min=144000000&frequency_max=148000000``
     """
-    has_filters = any(v is not None for v in (mode, frequency_min, frequency_max, callsign))
 
     async def generator():
         q: asyncio.Queue = asyncio.Queue(maxsize=50)
@@ -73,8 +80,8 @@ async def recordings_stream(
                     break
                 try:
                     data = await asyncio.wait_for(q.get(), timeout=25.0)
-                    if has_filters and not _matches_filters(
-                        data, mode, frequency_min, frequency_max, callsign
+                    if not _matches_filters(
+                        data, mode, frequency_min, frequency_max, callsign, include_weather
                     ):
                         continue
                     yield f"data: {json.dumps(data)}\n\n"

@@ -74,8 +74,8 @@ def test_station_day_and_separate_recent_feeds(activity):
     by_mode = [q for q in queries if " LIMIT " in q]
     assert len(by_mode) == 2
     assert all("recordings.mode = " in q and "recordings.mode IN" not in q for q in by_mode)
-    assert data["date"] == "2026-12-29" and data["total"] == 24
-    assert data["by_mode"] == {"cw": 20, "voice": 4} and data["pending"] == 1
+    assert data["date"] == "2026-12-29" and data["total"] == 23
+    assert data["by_mode"] == {"cw": 20, "voice": 3} and data["pending"] == 1
     assert data["by_source"]["rtl-hf"] == {"voice": 0, "weather": 1, "cw": 0}
     assert data["by_source"]["airspy-2m"]["voice"] == 1 and data["weather"] == 1
     feeds = data["feeds"]
@@ -86,8 +86,8 @@ def test_station_day_and_separate_recent_feeds(activity):
     assert len(feeds["cw"]) == 15
     assert feeds["cw"][0]["transcript_reason"] == "No decodable CW"
     assert all("transcript_preview" not in r for r in feeds["cw"])
-    assert [r["transcript_status"] for r in feeds["voice"]] == ["no", "pending", "no", "yes", "yes"]
-    assert feeds["voice"][2]["transcript_reason"] == "No speech detected"
+    assert [r["transcript_status"] for r in feeds["voice"]] == ["no", "pending", "yes", "yes"]
+    assert 3 not in [r["id"] for r in feeds["voice"]]
     assert client.get("/api/v1/files/recent?tz=bad-zone").status_code == 422
 
 
@@ -100,8 +100,9 @@ def test_text_feed_surfaces_amateur_audio_beyond_weather_and_filtered_results(ac
     result = client.get("/api/v1/files/recent")
     assert "no-store" in result.headers["cache-control"]
     readings = result.json()["feeds"]["text"]
-    assert len(readings) == 15 and readings[0]["id"] == 1
-    assert readings[1]["id"] == 102
+    assert [row["id"] for row in readings] == [1]
+    assert len(result.json()["feeds"]["voice"]) == 15
+    assert all(row["frequency_hz"] == 146520000 for row in result.json()["feeds"]["voice"])
 
 
 def test_browse_whole_day_preview_and_count_free_pagination(activity):
@@ -192,3 +193,69 @@ def test_schema_setup_is_startup_only(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "run_indexer", worker)
     monkeypatch.setattr(main, "run_repeater_sync", worker)
     asyncio.run(exercise())
+
+
+def test_weather_is_opt_in_before_pagination_and_filtered_delete(activity):
+    client, add, _ = activity
+    for key, hz in enumerate(range(162400000, 162550001, 25000), 1):
+        add(key, key, transcript="weather", hz=hz)
+    add(8, 8, hz=162397000)
+    add(9, 9, transcript="weather", hz=162553000)
+    add(10, 10, transcript="other channel", hz=162412500)
+    add(11, 11, transcript="unknown frequency")
+    add(12, 12, mode="eas", transcript="alert", hz=162400000, audio=False)
+    add(13, 13, mode="aprs", transcript="packet", hz=162400000, audio=False)
+    add(14, 14, mode="cw", transcript="CQ", hz=162400000)
+
+    recent = client.get("/api/v1/files/recent").json()
+    assert recent["weather"] == 9 and recent["pending"] == 0
+    assert recent["total"] == 3 and recent["by_mode"] == {"voice": 2, "cw": 1}
+    assert [r["id"] for r in recent["feeds"]["text"]] == [10, 11, 14]
+
+    def browse(**params):
+        result = client.get("/api/v1/files/browse", params=params)
+        assert result.status_code == 200
+        data = result.json()
+        return [r["id"] for r in data["items"]], data["total"], data["has_more"]
+
+    assert browse() == ([10, 11, 12, 14], 4, False)
+    assert browse(mode="voice", limit=1, has_transcript=True) == ([10], 2, True)
+    assert browse(mode="voice", page=2, limit=1, include_total=False) == ([11], None, False)
+    assert browse(mode="aprs") == ([13], 1, False)
+    assert browse(mode="eas") == ([12], 1, False)
+    assert browse(weather_only=True) == (list(range(1, 10)), 9, False)
+    assert browse(weather_only=True, mode="voice", has_transcript=True, limit=3) == ([1, 2, 3], 8, True)
+    assert browse(weather_only=True, mode="eas") == ([], 0, False)
+    assert client.post("/api/v1/files/bulk-delete-browse", json={"mode": "voice", "dry_run": True}).json() == {
+        "matched": 2, "deleted": 0,
+    }
+    assert client.get("/api/v1/files/1").json()["transcript"] == "weather"
+
+
+def test_only_weather_is_quiet_and_neighbors_stay_in_their_feed(activity):
+    client, add, _ = activity
+    add(1, 10, transcript="forecast", hz=162525000)
+    data = client.get("/api/v1/files/recent").json()
+    assert data["total"] == 0 and data["weather"] == 1
+    assert data["feeds"] == {"voice": [], "cw": [], "text": []}
+    add(2, 9, transcript="general", hz=146520000)
+    add(3, 8, transcript="broadcast", hz=162475000)
+    add(4, 7, transcript="other")
+    assert client.get("/api/v1/files/2/neighbors").json() == {"prev_id": None, "next_id": 4}
+    assert client.get("/api/v1/files/3/neighbors").json() == {"prev_id": 1, "next_id": None}
+    add(5, 6, hz=162480000)
+    add(6, 5, hz=162475000)
+    assert client.get("/api/v1/files/5/related").json()["items"] == []
+    assert [r["id"] for r in client.get("/api/v1/files/3/related").json()["items"]] == [6]
+
+
+def test_live_stream_separates_weather_but_allows_scanner_opt_in():
+    from app.routers.events import _matches_filters
+
+    def accepts(mode, frequency, include=False):
+        return _matches_filters({"mode": mode, "frequency_hz": frequency}, None, None, None, None, include)
+
+    assert not accepts("voice", 162550000)
+    assert accepts("voice", 162550000, True)
+    assert accepts("voice", None) and accepts("voice", 162412500)
+    assert accepts("aprs", 162550000) and accepts("eas", 162550000)

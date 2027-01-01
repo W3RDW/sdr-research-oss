@@ -91,8 +91,8 @@ test("the dashboard reads recent audio without loading the archive or waiting fo
   assert.ok(keys.includes("recent-recordings"));
   assert.ok(!keys.includes("stats") && !keys.includes("activity-heatmap"));
   const data = {
-    date: "2026-12-29", as_of: "2026-12-29T05:11:00+00:00", total: 173, pending: 4, weather: 3, by_source: { "rtl-hf": { voice: 2, cw: 3, weather: 3 } },
-    by_mode: { voice: 20, cw: 153 },
+    date: "2026-12-29", as_of: "2026-12-29T05:11:00+00:00", total: 170, pending: 4, weather: 3, by_source: { "rtl-hf": { voice: 2, cw: 3, weather: 3 } },
+    by_mode: { voice: 17, cw: 153 },
     feeds: {
       text: [clip], cw: [],
       voice: [{ ...clip, id: 8, has_transcript: false, transcript_status: "no",
@@ -101,8 +101,10 @@ test("the dashboard reads recent audio without loading the archive or waiting fo
   };
   client.setQueryData(["recent-recordings", TZ], data);
   const view = markup(Dashboard, client);
-  assert.match(view, /173/);
-  assert.match(view, /17 voice · 153 CW · 3 weather/);
+  assert.match(view, /170/);
+  assert.match(view, /17 voice · 153 CW/);
+  assert.match(view, /href="\/weather\/radio"/);
+  assert.doesNotMatch(view, /Weather broadcasts appear after/);
   assert.match(view, /Today · 2 voice · 3 CW · 3 weather/);
   assert.match(view, /Today · 0 voice · 0 CW/);
   assert.match(view, /Synthetic voice sample/);
@@ -110,6 +112,18 @@ test("the dashboard reads recent audio without loading the archive or waiting fo
   assert.match(view, /href="\/player\/7"/);
   assert.match(view, /href="\/browse\?audio=1&amp;day=2026-12-29"/);
   assert.match(view, /href="\/browse\?audio=1&amp;day=2026-12-29&amp;text=1"/);
+});
+
+test("a quiet day points listeners to the separate weather archive", () => {
+  const client = render(Dashboard, "/");
+  client.setQueryData(["recent-recordings", TZ], {
+    date: "2026-12-29", as_of: "2026-12-29T05:11:00+00:00",
+    total: 0, pending: 0, weather: 11, by_source: {}, by_mode: { voice: 0 }, feeds: { text: [], voice: [], cw: [] },
+  });
+  const view = markup(Dashboard, client);
+  assert.match(view, /No voice clips outside Weather Radio/);
+  assert.match(view, /href="\/weather\/radio"/);
+  assert.doesNotMatch(view, /Recent transcript ·|Recording data unavailable/);
 });
 
 test("a failed dashboard query is not an empty day and a failed refresh retains clips", () => {
@@ -261,4 +275,27 @@ test("unavailable audio and cancelled requests are surfaced to the player", asyn
   await assert.rejects(fetchPlayback("/empty", true, controller.signal), /empty/);
   controller.abort();
   await assert.rejects(fetchPlayback("/clip", true, controller.signal), { name: "AbortError" });
+});
+
+test("weather radio is a separate, paginated history with player links", async () => {
+  const { default: Radio } = await vite.ssrLoadModule("/src/pages/WeatherRadioPage.tsx");
+  const client = render(Radio, "/weather/radio?page=2");
+  const query = client.getQueryCache().find({ queryKey: ["weather-radio-history", 2] });
+  let request;
+  api.defaults.adapter = async (config) => {
+    request = config;
+    return { data: { has_more: true, items: [{ ...clip, frequency_hz: 162425000,
+      frequency_label: "NOAA WX-2", transcript_preview: "Synthetic weather report" }] } };
+  };
+  await query.fetch();
+  assert.equal(request.url, "/files/browse");
+  assert.equal(request.params.weather_only, true);
+  assert.equal(request.params.mode, "voice");
+  assert.equal(request.params.include_total, false);
+  assert.equal(request.params.page, 2);
+  const view = markup(Radio, client, "/weather/radio?page=2");
+  assert.match(view, /Synthetic weather report/);
+  assert.match(view, /href="\/player\/7"/);
+  assert.match(view, /page=1/);
+  assert.match(view, /page=3/);
 });

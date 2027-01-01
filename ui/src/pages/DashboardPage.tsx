@@ -842,19 +842,23 @@ function DashboardPage() {
               <p className="mt-1 line-clamp-3 break-words text-sm text-gray-100">{latestText.transcript_preview}</p>
             </Link>
           )}
-          {feed === "text" && <p className="px-4 pb-1 text-xs text-gray-400">Weather broadcasts appear after other transcripts.</p>}
           <div className="px-2 pb-3 max-h-[400px] overflow-y-auto">
             {(audio || recent.isPending) && <LiveActivityFeed
               recordings={audio?.feeds[feed] ?? []}
               isLoading={recent.isPending}
               connected={sseConnected}
-              empty={feed === "text" ? "No readable transcripts in the last 24 hours." : `No ${feed === "cw" ? "CW" : "voice"} clips in the last 24 hours.`}
+              empty={{
+                voice: "No voice clips outside Weather Radio in the last 24 hours.",
+                text: "No readable transcripts outside Weather Radio in the last 24 hours.",
+                cw: "No CW clips in the last 24 hours.",
+              }[feed]}
             />}
           </div>
           <div className="flex flex-wrap justify-between gap-2 border-t border-gray-700 px-4 py-2 text-xs text-green-400">
             <Link to={todayLink} className="hover:text-green-300">Today’s audio &rarr;</Link>
             {audio && <Link to={`${todayLink}&text=1`} className="hover:text-green-300">Today’s transcripts &rarr;</Link>}
             <Link to="/browse" className="hover:text-green-300">All recordings &rarr;</Link>
+            <Link to="/weather/radio" className="hover:text-green-300">NOAA Weather Radio &rarr;</Link>
             <Link to="/weather" className="hover:text-green-300">Weather &amp; warnings</Link>
           </div>
         </div>
@@ -888,7 +892,7 @@ function DashboardPage() {
           icon="📻"
           label="Recordings Today"
           value={audio && !recent.isError ? audio.total.toLocaleString() : "—"}
-          sub={recent.isError ? "Unavailable" : audio ? `${(audio.by_mode.voice ?? 0) - audio.weather} voice · ${audio.by_mode.cw ?? 0} CW · ${audio.weather} weather` : "Loading…"}
+          sub={recent.isError ? "Unavailable" : audio ? `${audio.by_mode.voice ?? 0} voice · ${audio.by_mode.cw ?? 0} CW` : "Loading…"}
           linkTo={todayLink}
         />
         <QuickStatCard

@@ -19,7 +19,7 @@ from ..models import Recording
 from .audio import compute_signal_db, is_click_burst_audio
 from .alerting import check_alerts
 from .hamdb import callsign_context_str, lookup_callsigns
-from .known_freqs import classify_frequency_group, frequency_group_label, lookup_known_freq
+from .known_freqs import classify_frequency_group, frequency_group_label, is_weather_frequency_hz, lookup_known_freq
 from .repeater import lookup_repeater, repeater_label
 from .tagging import dump_ai_tags, extract_callsign_tags, has_all_ai_tags, is_no_speech_transcript, is_valid_callsign, parse_ai_tags
 from .transcription import unlink_artifact, voice_retry_marker_path
@@ -514,10 +514,6 @@ APRS_BANDS_HZ = (
     (144_370_000, 144_410_000),
     (145_805_000, 145_845_000),
 )
-# Match only the seven NOAA channel centers and the label lookup tolerance.
-WEATHER_BANDS_HZ = tuple(
-    (hz - 3000, hz + 3000) for hz in range(162_400_000, 162_550_001, 25_000)
-)
 # VHF public-safety / pager band — digital data, not voice/CW.
 # Skip CW auto-detection and DTMF detection on these frequencies.
 PUBLIC_SAFETY_BANDS_HZ = (
@@ -540,12 +536,6 @@ def is_aprs_frequency_hz(frequency_hz: float | None) -> bool:
         return False
     hz = int(round(frequency_hz))
     return any(low <= hz <= high for (low, high) in APRS_BANDS_HZ)
-
-def is_weather_frequency_hz(frequency_hz: float | None) -> bool:
-    if frequency_hz is None:
-        return False
-    hz = int(round(frequency_hz))
-    return any(low <= hz <= high for (low, high) in WEATHER_BANDS_HZ)
 
 def is_public_safety_frequency_hz(frequency_hz: float | None) -> bool:
     if frequency_hz is None:
