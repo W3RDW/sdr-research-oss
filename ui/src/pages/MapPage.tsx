@@ -2,13 +2,16 @@ import "leaflet/dist/leaflet.css";
 import L from "leaflet";
 import { useState, useMemo, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import { MapContainer, TileLayer, CircleMarker, Marker, Popup, Polyline, Circle, Rectangle, Tooltip, useMap } from "react-leaflet";
-import { listAllRepeaters, listAprsStations, listAprsTracks, getStationCenter, listVoiceCallsigns, listAircraft, listAisVessels, fetchSatellitePositions, browseFiles, getSpotMap, RepeaterEntry, VoiceCallsign, AircraftEntry, VesselEntry, SatelliteData } from "../api/client";
+import { listAllRepeaters, listAprsStations, listAprsTracks, getStationCenter, listVoiceCallsigns, listAircraft, listAisVessels, getSatellitePasses, browseFiles, getSpotMap, RepeaterEntry, VoiceCallsign, AircraftEntry, VesselEntry } from "../api/client";
 import { CallsignLink } from "../components/CallsignLink";
+import { LiveSatellites, PassBar, PassOverlay } from "../components/SatellitePasses";
 import {
   APRS_SOURCES, aprsSource, historyDots, mapStations, reportTime,
   validCoordinates, type LocatedStation,
 } from "../utils/aprs";
+import { PASS_HOURS, PASS_MIN_ELEVATION, findPass, passAddress, predictPasses } from "../utils/satellites";
 import { formatDateTime } from "../utils/time";
 
 function formatFrequency(hz: number): string {
@@ -184,13 +187,23 @@ function MapPage() {
     enabled: showAircraft,
   });
 
-  const { data: satelliteData } = useQuery({
-    queryKey: ["satellites-map"],
-    queryFn: fetchSatellitePositions,
-    staleTime: 20_000,
-    refetchInterval: 30_000,
+  const [params, setParams] = useSearchParams();
+  const { data: passData, dataUpdatedAt: passesAsOf, error: passError } = useQuery({
+    queryKey: ["satellite-passes", PASS_HOURS, PASS_MIN_ELEVATION],
+    queryFn: () => getSatellitePasses(PASS_HOURS, PASS_MIN_ELEVATION),
+    staleTime: 30 * 60_000,
+    refetchInterval: 30 * 60_000,
     enabled: showSatellites,
   });
+  // Measured from each refresh, so the list keeps reaching a day ahead while the page stays open.
+  const passes = useMemo(() => (stationCenter ? passData?.satellites ?? [] : [])
+    .flatMap((s) => predictPasses(
+      s, stationCenter!.latitude, stationCenter!.longitude, PASS_HOURS, PASS_MIN_ELEVATION, passesAsOf,
+    ))
+    .sort((a, b) => a.aos.getTime() - b.aos.getTime()), [passData, passesAsOf, stationCenter]);
+  const shownPass = useMemo(() => showSatellites && stationCenter
+    ? findPass(passData?.satellites ?? [], params, stationCenter.latitude, stationCenter.longitude)
+    : null, [showSatellites, passData, params, stationCenter]);
 
   const { data: vesselData = [] } = useQuery({
     queryKey: ["ais-vessels-map"],
@@ -265,7 +278,12 @@ function MapPage() {
   const aircraft = (aircraftData?.aircraft ?? []).filter(
     (a) => a.lat != null && a.lon != null
   );
-  const satellites = satelliteData ?? [];
+  const satellites = passData?.satellites ?? [];
+  // The satellite whose pass is drawn has its own marker, updated every second.
+  const shownId = shownPass?.tle.norad_id;
+  const otherSatellites = useMemo(
+    () => (passData?.satellites ?? []).filter((s) => s.norad_id !== shownId), [passData, shownId],
+  );
   const vessels = vesselData.filter((v) => v.lat != null && v.lon != null);
 
   const digital = repeaters.filter((r) => r.digital_modes.length > 0);
@@ -454,6 +472,14 @@ function MapPage() {
               </>
             )}
           </div>
+          {showSatellites && stationCenter && (
+            <PassBar
+              passes={passes}
+              shown={shownPass?.pass ?? null}
+              status={passData ? undefined : passError ? "Satellite passes unavailable" : "Loading satellite passes…"}
+              onShow={(pass) => setParams(pass ? passAddress(pass) : {}, { replace: true })}
+            />
+          )}
           <div className="flex flex-wrap gap-4 mb-3 text-xs text-gray-400">
             <span className="flex items-center gap-1">
               <span className="inline-block w-3 h-3 rounded-full bg-green-400 opacity-90" />
@@ -489,6 +515,12 @@ function MapPage() {
               <span className="flex items-center gap-1">
                 <span>🛰️</span>
                 Satellite (live, 30s)
+              </span>
+            )}
+            {shownPass && (
+              <span className="flex items-center gap-1">
+                <span className="inline-block w-8 h-0.5 border-t-2 border-dashed border-indigo-400" />
+                Edge of the area the station can hear this satellite over
               </span>
             )}
             {showVessels && (
@@ -589,18 +621,14 @@ function MapPage() {
               {showAircraft && aircraft.map((a) => (
                 <AircraftMarker key={a.hex} a={a} />
               ))}
-              {showSatellites && satellites.flatMap((s) =>
-                s.groundTrack.map((seg, i) => (
-                  <Polyline
-                    key={`sat-track-${s.id}-${i}`}
-                    positions={seg}
-                    pathOptions={{ color: s.color, weight: 1.5, opacity: 0.5, dashArray: "6 5" }}
-                  />
-                ))
+              {showSatellites && (
+                <LiveSatellites
+                  satellites={otherSatellites}
+                  center={stationCenter && center}
+                  tracks={!shownPass}
+                />
               )}
-              {showSatellites && satellites.map((s) => (
-                <SatelliteMarker key={s.id} sat={s} />
-              ))}
+              {stationCenter && <PassOverlay shown={shownPass} center={center} zoom={DEFAULT_ZOOM} />}
               {showVessels && vessels.map((v) => (
                 <VesselMarker key={v.mmsi} v={v} />
               ))}
@@ -801,38 +829,6 @@ function AircraftMarker({ a }: { a: AircraftEntry }) {
           )}
           {a.squawk && <div>Squawk: {a.squawk}</div>}
           {a.category && <div className="text-gray-500 text-xs">{a.category}</div>}
-        </div>
-      </Popup>
-    </Marker>
-  );
-}
-
-function SatelliteMarker({ sat }: { sat: SatelliteData }) {
-  const speedKt = Math.round(sat.velocity / 1.852);
-  const icon = L.divIcon({
-    html: `<div style="position:relative;width:28px;height:28px;display:flex;align-items:center;justify-content:center;">
-      <div style="position:absolute;inset:0;border-radius:50%;background:${sat.color};opacity:0.2;"></div>
-      <div style="position:absolute;inset:0;border-radius:50%;border:2px solid ${sat.color};opacity:0.8;"></div>
-      <div style="font-size:16px;line-height:1;filter:drop-shadow(0 1px 2px rgba(0,0,0,0.9));">🛰️</div>
-    </div>`,
-    className: "",
-    iconSize: [28, 28],
-    iconAnchor: [14, 14],
-    popupAnchor: [0, -15],
-  });
-  return (
-    <Marker position={[sat.latitude, sat.longitude]} icon={icon}>
-      <Popup>
-        <div className="text-sm">
-          <div className="font-bold flex items-center gap-1.5">
-            <span style={{ color: sat.color }}>●</span>
-            {sat.name}
-          </div>
-          <div>Alt: {sat.altitude.toFixed(1)} km</div>
-          <div>Speed: {speedKt.toLocaleString()} kt</div>
-          <div className="text-gray-500 text-xs mt-1">
-            {sat.latitude.toFixed(4)}, {sat.longitude.toFixed(4)}
-          </div>
         </div>
       </Popup>
     </Marker>
