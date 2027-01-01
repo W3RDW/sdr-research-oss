@@ -22,6 +22,7 @@ SERVICES = [
     "world_spots",
     "activity_feeds", "audio", "empty_decodes", "hamdb", "indexer",
     "known_freqs", "metrics", "repeater", "tagging", "transcription", "transcript_status",
+    "weather_retention",
 ]
 
 

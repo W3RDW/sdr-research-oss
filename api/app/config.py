@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     cache_path: str = "/cache"
     auto_delete_no_speech: bool = False
     auto_delete_empty_decodes: bool = False
+    weather_retention_days: int = 0     # NOAA voice and SAME alerts; 0 = same limits as other recordings
     ollama_enabled: bool = False
     ollama_url: str = "http://ollama:11434"
     ollama_model: str = "llama3.1:8b"

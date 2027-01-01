@@ -19,6 +19,10 @@ A background worker waits at least two minutes after indexing, gives unchecked w
 
 Run one worker. Enable the setting in a single API process with write access, or leave it disabled there and run `python -m app.services.empty_decodes` with the setting enabled in a separate container using the API image. The separate worker needs database access, the matching voice and CW audio and text directories, read access to weather results, and shared waveform and spectrogram caches. It does not need the APRS directories. The worker logs aggregate removal and file error counts every 30 seconds. Set `EMPTY_DECODE_HEARTBEAT_PATH` to a writable local path to track progress. In the API process the counters are also available as `sdr_indexer_files_deleted_total` with reasons `empty_voice` and `empty_cw`. To stop cleanup, remove the separate worker or disable the setting and restart the API.
 
+## Age limit for weather radio
+
+Set `WEATHER_RETENTION_DAYS` to **permanently delete** NOAA weather radio older than that many days: voice broadcasts on the seven weather channels, SAME alerts, their text and companion files, and the recording rows. It defaults to 0, which leaves weather under `RETENTION_DAYS` and `RETENTION_MODE_DAYS`. Ages come from the file name and the recording time. The check runs every hour in the `app.services.empty_decodes` worker, which then needs write access to the weather results (`text/eas`) too. It does not run in the API process.
+
 ## Receive modes
 
 For 2 m FM SSTV, include 144.490–144.510 MHz and 145.790–145.805 MHz in the receiver's configured FM ranges where appropriate. These windows permit recordings up to 300 seconds and admit louder signals with at least half a second of energy concentrated in SSTV tones. This is a candidate filter. Only a decoded image confirms reception. The watcher snapshots completed WAVs from the voice inbox and publishes images atomically. The adjacent APRS channel remains separate. SSB needs a suitable demodulator and dwell time.
