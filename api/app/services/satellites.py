@@ -9,7 +9,9 @@ and arms a recorder slot on the downlink frequency during each pass.
 import json
 import math
 import os
+import threading
 import time as _time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -53,8 +55,15 @@ HAM_SATELLITES = [
     ]},
 ]
 
-_tle_cache: dict = {}
-_TLE_CACHE_TTL = 21600  # 6 hours
+_TLE_REFRESH = 21600       # 6 hours
+_TLE_RETRY = 900           # after an incomplete refresh
+_TLE_MAX_AGE = 14 * 86400  # older elements put a pass minutes off
+_CELESTRAK_URL = "https://celestrak.org/NORAD/elements/gp.php?CATNR={}&FORMAT=TLE"
+_SATNOGS_URL = "https://db.satnogs.org/api/tle/?format=json"
+
+_tles: dict[int, tuple[str, str, str]] = {}  # norad_id -> name, line 1, line 2
+_tle_next_refresh = 0.0
+_tle_lock = threading.Lock()
 
 
 def station_coords() -> tuple[float, float]:
@@ -63,44 +72,106 @@ def station_coords() -> tuple[float, float]:
     return float(lat or 0.0), float(lon or 0.0)
 
 
-def fetch_satellite_tles() -> list[dict]:
-    """Fetch TLEs for the ham satellite set from Celestrak, cached 6 h."""
-    now = _time.monotonic()
-    if (
-        _tle_cache.get("ts") is not None
-        and now - _tle_cache["ts"] < _TLE_CACHE_TTL
-        and _tle_cache.get("data")
-    ):
-        return _tle_cache["data"]
+def _http_get(url: str, timeout: float) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": "SDRViewer/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode()
 
-    results = []
-    for sat_info in HAM_SATELLITES:
-        norad_id = sat_info["norad_id"]
+
+def _valid_tle(lines) -> bool:
+    return len(lines) >= 3 and lines[1].startswith("1 ") and lines[2].startswith("2 ")
+
+
+def _tle_epoch(line1: str) -> float:
+    """When the elements were measured (columns 19-32: YYDDD.dddddddd)."""
+    try:
+        year = int(line1[18:20])
+        start = datetime(year + (2000 if year < 57 else 1900), 1, 1, tzinfo=timezone.utc)
+        return (start + timedelta(days=float(line1[20:32]) - 1)).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _fetch_celestrak(norad_ids: list[int]) -> dict[int, tuple[str, str, str]]:
+    found = {}
+    for norad_id in norad_ids:
         try:
-            url = f"https://celestrak.org/NORAD/elements/gp.php?CATNR={norad_id}&FORMAT=TLE"
-            req = urllib.request.Request(url, headers={"User-Agent": "SDRViewer/1.0"})
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                text = resp.read().decode().strip()
-            lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
-            if len(lines) < 3 or not lines[1].startswith("1 ") or not lines[2].startswith("2 "):
-                continue
-            results.append({
-                "norad_id": norad_id,
-                "name": sat_info["name"],
-                "tle_name": lines[0],
-                "tle_line1": lines[1],
-                "tle_line2": lines[2],
-                "frequencies": sat_info["frequencies"],
-            })
-        except Exception:
+            text = _http_get(_CELESTRAK_URL.format(norad_id), timeout=5)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (403, 429):
+                break
             continue
+        except Exception:
+            # Unreachable: every other satellite would wait out the same timeout.
+            break
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if _valid_tle(lines):
+            found[norad_id] = (lines[0], lines[1], lines[2])
+    return found
 
-    if results:
-        _tle_cache["ts"] = now
-        _tle_cache["data"] = results
-    elif _tle_cache.get("data"):
-        return _tle_cache["data"]
 
+def _fetch_satnogs(norad_ids: list[int]) -> dict[int, tuple[str, str, str]]:
+    found = {}
+    try:
+        for row in json.loads(_http_get(_SATNOGS_URL, timeout=10)):
+            if row["norad_cat_id"] in norad_ids:
+                lines = (row["tle0"].removeprefix("0 "), row["tle1"], row["tle2"])
+                if _valid_tle(lines):
+                    found[row["norad_cat_id"]] = lines
+    except Exception as exc:
+        print(f"[satellites] SatNOGS fetch failed: {exc}")
+    return found
+
+
+def _refresh_tles() -> None:
+    """Refresh from Celestrak, and from SatNOGS for whatever that lacks."""
+    global _tle_next_refresh
+    wanted = [sat["norad_id"] for sat in HAM_SATELLITES]
+    found = _fetch_celestrak(wanted)
+    missing = [norad_id for norad_id in wanted if norad_id not in found]
+    if missing:
+        found.update(_fetch_satnogs(missing))
+    _tles.update(found)
+    # Re-entered satellites stay missing everywhere, so any result counts.
+    _tle_next_refresh = _time.time() + (_TLE_REFRESH if found else _TLE_RETRY)
+
+
+def _refresh_tles_and_unlock() -> None:
+    try:
+        _refresh_tles()
+    finally:
+        _tle_lock.release()
+
+
+def fetch_satellite_tles() -> list[dict]:
+    """Return TLEs for the ham satellite set, refreshed every 6 h.
+
+    Only the first call waits for the network. Later ones get the elements
+    already held while a background thread refreshes them.
+    """
+    if _time.time() >= _tle_next_refresh:
+        if _tles:
+            if _tle_lock.acquire(blocking=False):
+                threading.Thread(target=_refresh_tles_and_unlock, name="tle-refresh",
+                                 daemon=True).start()
+        else:
+            with _tle_lock:
+                if _time.time() >= _tle_next_refresh:
+                    _refresh_tles()
+
+    oldest = _time.time() - _TLE_MAX_AGE
+    results = []
+    for sat in HAM_SATELLITES:
+        tle = _tles.get(sat["norad_id"])
+        if tle and _tle_epoch(tle[1]) >= oldest:
+            results.append({
+                "norad_id": sat["norad_id"],
+                "name": sat["name"],
+                "tle_name": tle[0],
+                "tle_line1": tle[1],
+                "tle_line2": tle[2],
+                "frequencies": sat["frequencies"],
+            })
     return results
 
 

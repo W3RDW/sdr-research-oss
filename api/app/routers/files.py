@@ -21,6 +21,7 @@ from ..services.transcript_status import (
 )
 from ..services.tagging import extract_callsign_tags, normalize_callsign, parse_ai_tags
 from ..services.transcription import queue_retranscription, unlink_artifact
+from .stats import tag_counts
 
 router = APIRouter()
 
@@ -447,7 +448,8 @@ def get_callsign_info(callsign: str, db: Session = Depends(get_db)):
     }
 
 
-@router.get("/{file_id}")
+# `:int` keeps this from swallowing "/bookmarks" and "/export-zip" below.
+@router.get("/{file_id:int}")
 def get_file(file_id: int, db: Session = Depends(get_db)):
     """Get file metadata and transcript."""
     recording = db.query(Recording).filter(Recording.id == file_id).first()
@@ -932,15 +934,7 @@ def bulk_delete_filtered_files(
 @router.get("/tags/list")
 def list_tags(limit: int = 200, db: Session = Depends(get_db)):
     """Return all distinct AI tags sorted by usage count for autocomplete."""
-    rows = (
-        db.query(Recording.ai_tags)
-        .filter(Recording.ai_tags.isnot(None))
-        .yield_per(2000)
-    )
-    counts: dict = {}
-    for (raw,) in rows:
-        for tag in parse_ai_tags(raw):
-            counts[tag] = counts.get(tag, 0) + 1
+    counts = tag_counts(db)
     sorted_tags = sorted(counts.items(), key=lambda x: x[1], reverse=True)[:limit]
     return {"tags": [{"tag": t, "count": c} for t, c in sorted_tags]}
 
