@@ -81,6 +81,7 @@ def test_detected_carrier_uses_spectral_noise_instead_of_signal_as_floor():
     }
     tb = SimpleNamespace(dyn_fm=[slot], get_center_hz=lambda: 162000000)
     scope["_assign_fm_slot"](tb, 162550000, -70)
+    assert not slot["priority"]
     assert slot["freq"] == 162550000
     assert slot["sq_state"]["floor"] == -70
     slot["rf_squelch"].set_threshold.assert_called_once_with(-64)
@@ -101,7 +102,10 @@ def test_persistent_detection_cannot_reserve_an_idle_slot_forever():
     active = {"freq": 146520000, "assigned_at": 100, "idx": 1,
               "recorder": SimpleNamespace(state=1, idle_since=100)}
     tb = SimpleNamespace(_free_fm_slot=Mock())
-    assert scope["_evict_stale_slot"](tb, [active, slot], "FM") is slot
+    priority = {"freq": 146880000, "priority": True, "idx": 2,
+                "recorder": SimpleNamespace(state=0, idle_since=0)}
+    assert scope["_evict_stale_slot"](tb, [active, priority], "FM") is None
+    assert scope["_evict_stale_slot"](tb, [active, priority, slot], "FM") is slot
     tb._free_fm_slot.assert_called_once_with(slot)
 
 
@@ -172,6 +176,8 @@ def test_scan_plan_targets_one_receiver_and_cannot_change_storage(tmp_path):
     assert load(tmp_path, "70cm") == plan
     assert load(tmp_path, "2m") == {}
     for invalid in [{"VOICE_DIR": "/tmp"}, {"SCAN_CENTERS": [1294.5]},
+                    {"DWELL_CENTER_HZ": -5}, {"PRIORITY_FM_HZ": [146.52]},
+                    {"SSB_DIALS": {"7650000": [7268000, "AM"]}}, {"VOICE_FILTER": "false"},
                     {"FFT_INTERVAL": 0}, {"SCAN_DURATIONS_SEC": {"2": 30}}]:
         file.write_text(json.dumps({"70cm": invalid}))
         with pytest.raises(ValueError):

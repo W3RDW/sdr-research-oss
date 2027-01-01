@@ -59,9 +59,17 @@ Only the complete listing advances the scan timestamp and consumes retries. It i
 
 Each cycle also checks the text files of up to 64 recent pending voice recordings from the last two hours. This catches retries when the share still reports an old WAV modification time. The regular sweep continues to handle older recordings.
 
-## Scanned FM and public weather audio
+## Amateur voice and public weather audio
 
 A receiver can load a `scan-plan.json` beside `unified_sdr.py` at process start. Each key is a capture ID. The selected fields override the corresponding environment settings. Use integer Hz for centers and ranges, and seconds for dwell overrides. Check the local queue, restart the receiver container in the same pod, then verify its startup settings and fresh recordings before moving to the next receiver.
+
+Use `PRIORITY_FM_HZ` to reserve dynamic FM slots for open amateur repeaters and calling channels. The receiver tunes each listed channel inside the current usable span after settling. RF squelch still applies. Priority channels survive idle slot recycling and release on retune. Keep slots available for unexpected signals, and leave at least 10 kHz between the local oscillator and each monitored FM channel. The primary tuning center can be set with `DWELL_CENTER_HZ`.
+
+Set `VOICE_FILTER` to `true` for a 3.6 kHz FM voice low-pass and rejection of clips with almost no speech-band energy. The recorder measures modulation before filtering. Weather, APRS and the two FM SSTV windows bypass this option. The filter can miss weak signals.
+
+`SSB_DIALS` maps each selected center in Hz to one amateur voice dial and sideband. For example, `"SSB_DIALS": {"7650000": [7268000, "LSB"], "14600000": [14325000, "USB"]}` monitors the [Hurricane Watch Net](https://www.hwn.org/) frequencies during those two visits. The receiver isolates 300–3000 Hz on the selected side of the dial, estimates noise from nearby FFT bins and records 8 kHz mono audio to the voice inbox. The capture metadata carries the modulation. A net may be inactive, outside propagation range or transmitting during a different dwell. A receiver sweep cannot provide continuous emergency coverage.
+
+Run `python3 tests/sideband_smoke.py unified_sdr.py` from the unified-sdr directory in the GNU Radio image to check both sidebands against synthetic audio, opposite-sideband interference and noise. No receiver is opened.
 
 For enabled 10 m and 6 m FM calling channels, the recorder centers peaks within 5 kHz of 29.600 or 52.525 MHz. Weaker peaks in the same FFT frame within the 10 kHz filter passband share that slot. Detections keep the original peak frequencies. The peak and channel center must fall in the same enabled FM range.
 
