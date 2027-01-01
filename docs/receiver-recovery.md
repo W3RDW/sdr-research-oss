@@ -48,6 +48,10 @@ See the [watchdog](../watchdog/README.md) for restart limits. Use synthetic sign
 
 ## Slow CW directory scans
 
+When `CW_CAPTURE_IDS` lists the staged receivers, their heartbeats announce up to 96 completed CW files each. The decoder reads those files directly. The indexer takes batches of up to 32, prioritizes unseen names, and checks delayed uploads even when their capture timestamps predate the last directory scan.
+
+With fresh announcements the decoder waits five minutes before its first archive scan and the indexer waits fifteen. Both wait thirty minutes after a scan finishes before starting another. This gives uploads time to complete on shares where listing a large directory delays renames. Missing or stale announcements allow an immediate initial scan and reduce the cooldown to one minute. A manual retry or missed announcement may need to wait for the next full scan.
+
 Staged receivers clean up incomplete local files on startup. They skip shared archive listings, because an NFS directory read can delay the rename that publishes a completed clip. A retry copies over its own destination part. Losing the pod before delivery can leave an incomplete remote part, which is ignored by the decoder and indexer.
 
 Each audio destination has a separate publisher. A blocked CW write leaves the voice publisher free to deliver to its own directory. The publishers share one staging limit. A full staging area or a stall affecting the entire mount can still interrupt delivery.
@@ -66,11 +70,19 @@ A receiver can load a `scan-plan.json` beside `unified_sdr.py` at process start.
 
 Use `PRIORITY_FM_HZ` to reserve dynamic FM slots for open amateur repeaters and calling channels. The receiver tunes each listed channel inside the current usable span after settling. RF squelch still applies. Priority channels survive idle slot recycling and release on retune. Keep slots available for unexpected signals, and leave at least 10 kHz between the local oscillator and each monitored FM channel. The primary tuning center can be set with `DWELL_CENTER_HZ`.
 
+Set `DWELL_SEC` for the initial primary visit. Repeating a center in `SCAN_CENTERS` schedules another visit using `SCAN_DURATIONS_SEC` or `SCAN_SEC`. Subtract the settling time from each visit when budgeting listening time. More frequent visits can cut short a transmission at a retune.
+
+For a measured stationary interferer on a priority voice channel, `FM_NOTCH_OFFSETS_HZ` maps the channel in integer Hz (as a JSON key) to up to four signed offsets in Hz. Offsets must be 4–9.5 kHz from the center and at least 1 kHz apart. Each filter also removes wanted energy near that offset. Recheck the local spectrum before copying settings between receivers. Remove the entry if the interference moves.
+
+With the noise guard and voice filter enabled, sustained hiss on a dynamic amateur FM slot leads to retries after 15, 60, 180 and then 300 seconds, capped by `NOISE_GUARD_COOLDOWN_SEC`. A peak rising 6 dB above both the detection threshold and the previous local peak can reopen discovery sooner. History expires after fifteen minutes without another rejection. Priority channels, APRS and SSTV bypass this delay. Weak or brief signals can still be missed.
+
 Set `VOICE_FILTER` to `true` for a 3.6 kHz FM voice low-pass and rejection of clips with almost no speech-band energy. The recorder measures modulation before filtering. Weather, APRS and the two FM SSTV windows bypass this option. The filter can miss weak signals.
 
 `SSB_DIALS` maps each selected center in Hz to one amateur voice dial and sideband. For example, `"SSB_DIALS": {"7650000": [7268000, "LSB"], "14600000": [14325000, "USB"]}` monitors the [Hurricane Watch Net](https://www.hwn.org/) frequencies during those two visits. The receiver isolates 300–3000 Hz on the selected side of the dial, estimates noise from nearby FFT bins and records 8 kHz mono audio to the voice inbox. The capture metadata carries the modulation. A net may be inactive, outside propagation range or transmitting during a different dwell. A receiver sweep cannot provide continuous emergency coverage.
 
 Run `python3 tests/sideband_smoke.py unified_sdr.py` from the unified-sdr directory in the GNU Radio image to check both sidebands against synthetic audio, opposite-sideband interference and noise. No receiver is opened.
+
+With `SSB_SEARCH` enabled, a second channel looks for rising energy across multiple speech frequencies between consecutive settled FFT measurements. The first measurement after a retune establishes a reference. Scheduled dials remain independent of this search.
 
 For enabled 10 m and 6 m FM calling channels, the recorder centers peaks within 5 kHz of 29.600 or 52.525 MHz. Weaker peaks in the same FFT frame within the 10 kHz filter passband share that slot. Detections keep the original peak frequencies. The peak and channel center must fall in the same enabled FM range.
 

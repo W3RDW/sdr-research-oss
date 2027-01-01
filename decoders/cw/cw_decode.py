@@ -330,12 +330,34 @@ def mark_progress():
             f.write(str(time.time()))
 
 
+class ArchiveReader:
+    """Use direct delivery hints while an archive walk runs or cools down."""
+    def __init__(self):
+        self.started = time.monotonic()
+        self.finished = None
+        self.thread = None
+
+    def poll(self, fresh):
+        now = time.monotonic()
+        if self.thread is not None:
+            if self.thread.is_alive():
+                return
+            self.finished = now
+            self.thread = None
+        if self.finished is None:
+            if fresh and now - self.started < 300:
+                return
+        elif now - self.finished < (1800 if fresh else 60):
+            return
+        self.thread = threading.Thread(target=_archive_scan, daemon=True)
+        self.thread.start()
+
+
 def main():
     print(f"CW decoder started — watching {AUDIO_DIR}", flush=True)
     sources = [s for s in os.getenv("CW_CAPTURE_IDS", "").split(",")
                if re.fullmatch(r"[A-Za-z0-9_-]+", s)]
-    scan = None
-    next_scan = 0.0
+    archive = ArchiveReader()
     next_check = 0.0
     while True:
         try:
@@ -347,11 +369,7 @@ def main():
                     Path(OUT_DIR).mkdir(parents=True, exist_ok=True)
                     Path(OUT_DIR).stat()
                     next_check = time.monotonic() + 60
-                fresh = _scan_announced(sources)
-                if time.monotonic() >= next_scan and not (scan and scan.is_alive()):
-                    scan = threading.Thread(target=_archive_scan, daemon=True)
-                    scan.start()
-                    next_scan = time.monotonic() + (180 if fresh else SLEEP_SEC)
+                archive.poll(_scan_announced(sources))
             mark_progress()
         except Exception as exc:
             print(f"Loop error: {exc}", flush=True)

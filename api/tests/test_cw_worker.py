@@ -304,3 +304,30 @@ def test_archive_cannot_claim_live_decode_twice(worker, monkeypatch):
     worker._try_decode(name, worker.OUT_DIR)
     assert calls == [name]
     assert not worker._active
+
+
+def test_archive_wait_starts_after_slow_reader_finishes(worker, monkeypatch):
+    from unittest.mock import Mock
+
+    clock = Mock()
+    clock.monotonic.return_value = 10
+    monkeypatch.setattr(worker, "time", clock)
+    threads = Mock()
+    monkeypatch.setattr(worker, "threading", threads)
+    reader = worker.ArchiveReader()
+    reader.poll(True)
+    threads.Thread.assert_not_called()
+    clock.monotonic.return_value = 310
+    reader.poll(True)
+    thread = threads.Thread.return_value
+    thread.start.assert_called_once()
+    thread.is_alive.return_value = True
+    clock.monotonic.return_value = 3000
+    reader.poll(True)
+    thread.is_alive.return_value = False
+    reader.poll(True)
+    clock.monotonic.return_value = 3100
+    reader.poll(True)
+    thread.start.assert_called_once()
+    reader.poll(False)
+    assert thread.start.call_count == 2

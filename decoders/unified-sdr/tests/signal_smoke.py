@@ -78,6 +78,8 @@ sys.path.insert(0, str(source_path.parent))
 ns = {"__name__": "capture_test"}
 src = source_path.read_text().replace('"/data/', '"' + output_dir + "/")
 exec(compile(src, "capture_test", "exec"), ns)
+ns["SCAN_PLAN"] = {"PRIORITY_FM_HZ": [146020000],
+                   "FM_NOTCH_OFFSETS_HZ": {"146020000": [4600, 6050, 7500]}}
 tb = ns["UnifiedSDR"]()
 request = Path(tb.diagnostic.directory) / "request.json"
 request.write_text(json.dumps({"frequency_hz": 146090000, "duration_seconds": 2}))
@@ -90,6 +92,9 @@ time.sleep(10)
 tb.stop()
 tb.wait()
 tb.close_all_recordings()
+assert tb.dyn_fm[0]["freq"] == 146020000 and tb.dyn_fm[0]["priority"]
+assert len(tb.dyn_fm[0]["notch"].taps()) > 1
+assert len(tb.dyn_fm[1]["notch"].taps()) == 1
 files = list((Path(output_dir) / "audio/voice").glob("*.wav"))
 print("SYNTHETIC RECORDINGS:", [str(p) for p in files])
 assert any(abs(int(p.name.split("_")[0]) - 146050000) < 2500 for p in files), (

@@ -14,8 +14,8 @@ from gnuradio import analog, blocks, filter, gr
 path = Path(sys.argv[1])
 tree = ast.parse(path.read_text())
 helpers = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))
-           and n.name in ("channel_filter_plan", "ChannelFilter")]
-scope = dict(np=np, filter=filter, gr=gr, lru_cache=lru_cache)
+           and n.name in ("channel_filter_plan", "ChannelFilter", "fm_notch_taps")]
+scope = dict(np=np, filter=filter, gr=gr, lru_cache=lru_cache, AUDIO_RATE_FM=48000)
 exec(compile(ast.Module(body=helpers, type_ignores=[]), str(path), "exec"), scope)
 
 
@@ -60,3 +60,31 @@ for rate in (240000, 2400000, 6000000):
         noise_delta = 10 * np.log10(plan[-1] / sum(t*t for t in original))
         assert abs(noise_delta) < 0.2, (name, rate, "squelch noise gain", noise_delta)
         print(f"PASS {name} {rate}: rate, tuning, passband, rejection, noise gain", flush=True)
+
+
+def reject_lines(signal, offsets):
+    tb = gr.top_block()
+    src = blocks.vector_source_c(signal.astype(np.complex64).tolist(), False)
+    notch = filter.fir_filter_ccc(1, scope["fm_notch_taps"]([]))
+    notch.set_taps(scope["fm_notch_taps"](offsets))
+    sink = blocks.vector_sink_c()
+    tb.connect(src, notch, sink)
+    tb.run()
+    return np.array(sink.data())[1000:]
+
+
+t = np.arange(48000) / 48000
+offsets = [4600, 6050, 7500]
+lines = sum(np.exp(2j * np.pi * (f + 70) * t) for f in offsets)
+rejection = 10 * np.log10(np.mean(abs(reject_lines(lines, offsets)) ** 2) / 3)
+assert rejection < -35, rejection
+opposite = np.exp(-2j * np.pi * 6050 * t)
+assert np.mean(abs(reject_lines(opposite, offsets))) > 0.99
+assert np.mean(abs(reject_lines(lines, [])) ** 2) > 2.9
+for deviation in (2500, 5000):
+    wanted = np.exp(1j * deviation / 900 * np.sin(2 * np.pi * 900 * t))
+    recovered = reject_lines(wanted + lines, offsets)
+    audio = np.angle(recovered[1:] * np.conj(recovered[:-1]))
+    peak = np.argmax(abs(np.fft.rfft(audio * np.hanning(len(audio))))) * 48000 / len(audio)
+    assert abs(peak - 900) < 2, (deviation, peak)
+print(f"PASS FM interference {rejection:.1f} dB, opposite passband and both deviations")

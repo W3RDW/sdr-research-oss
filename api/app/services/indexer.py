@@ -1059,7 +1059,10 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
             if len(parts) >= 2:
                 try:
                     file_epoch = int(parts[-1])
-                    if fn not in deferred and file_epoch < scan_since_ts - _FILENAME_OPEN_SLACK_SEC:
+                    # A receiver can finish uploading a queued clip long
+                    # after its filename timestamp. Check the small announced
+                    # batch by path even if it predates the archive scan.
+                    if not partial and fn not in deferred and file_epoch < scan_since_ts - _FILENAME_OPEN_SLACK_SEC:
                         continue
                 except ValueError:
                     pass
@@ -1080,7 +1083,7 @@ def index_directory(mode: str, audio_dir: str, text_dir: str, ollama_budget: dic
             except OSError:
                 retry[fname] = deferred.get(fname, scan_since_ts)
                 continue
-            if file_mtime < deferred.get(fname, scan_since_ts):
+            if not partial and file_mtime < deferred.get(fname, scan_since_ts):
                 continue
             # 0-byte WAVs are SDR squelch artifacts — there is nothing to
             # decode and creating a Recording row would just leave the
@@ -2329,8 +2332,9 @@ class _CWListing:
         self.task = None
         self.batch = None
         self.recent = queue.Queue(maxsize=256)
-        self.next_scan = 0.0
-        self.scan_interval = 0
+        self.first_check = None
+        self.last_finished = None
+        self.healthy_sources = False
         self.announced = {}
         self.hints = None
         self.next_pending = 0.0
@@ -2360,9 +2364,19 @@ class _CWListing:
 
     async def poll(self, timeout=0.5):
         if self.task is None:
-            if _time.monotonic() < self.next_scan:
-                return None
-            self.next_scan = _time.monotonic() + self.scan_interval
+            if self.sources:
+                now = _time.monotonic()
+                if self.first_check is None:
+                    self.first_check = now
+                # Stagger startup from the decoder. On a slow mount a
+                # single scan can outlast the entire old polling interval.
+                if self.last_finished is None:
+                    if self.hints is not None and now - self.first_check < 60:
+                        return None  # the initial heartbeat read is still in flight
+                    if self.healthy_sources and now - self.first_check < 900:
+                        return None
+                elif now - self.last_finished < (1800 if self.healthy_sources else 60):
+                    return None
             self.recent = queue.Queue(maxsize=256)
             self.task = asyncio.create_task(asyncio.to_thread(self._read))
         # Cancelling a future cannot stop a kernel read. Keep it until it
@@ -2371,6 +2385,7 @@ class _CWListing:
         if not done:
             return None
         task, self.task = self.task, None
+        self.last_finished = _time.monotonic()
         try:
             result = task.result()
             self.recent = queue.Queue(maxsize=256)  # complete listing supersedes streamed names
@@ -2392,14 +2407,14 @@ class _CWListing:
         if not done:
             return []
         task, self.hints = self.hints, None
-        names, healthy = task.result()
+        names, self.healthy_sources = task.result()
         now = _time.monotonic()
-        # A periodic archive pass also picks up receiver restarts and retries.
-        self.scan_interval = 180 if healthy else 0
-        if not healthy:
-            self.next_scan = 0.0
-        self.announced = {k: t for k, t in self.announced.items() if now - t < 60}
-        return [n for n in names if n not in self.announced][:32]
+        # Drain unseen announcements before retrying previous batches.
+        # Otherwise two busy sources can starve the last receiver forever.
+        live = set(names)
+        self.announced = {k: t for k, t in self.announced.items() if k in live}
+        pending = [n for n in names if n not in self.announced or now - self.announced[n] >= 60]
+        return sorted(pending, key=lambda n: self.announced.get(n, -1))[:32]
 
     def _batch_busy(self):
         if self.batch is not None:

@@ -171,7 +171,9 @@ def test_scan_plan_targets_one_receiver_and_cannot_change_storage(tmp_path):
     load = scope["load_scan_plan"]
     assert load(tmp_path, "70cm") == {}
     file = tmp_path / "scan-plan.json"
-    plan = {"SCAN_CENTERS": [162707500], "SCAN_DURATIONS_SEC": {"162707500": 30}}
+    plan = {"SCAN_CENTERS": [162707500], "SCAN_DURATIONS_SEC": {"162707500": 30},
+            "DWELL_SEC": 20, "PRIORITY_FM_HZ": [147090000],
+            "FM_NOTCH_OFFSETS_HZ": {"147090000": [4600, 6050, 7500]}}
     file.write_text(json.dumps({"70cm": plan}))
     assert load(tmp_path, "70cm") == plan
     assert load(tmp_path, "2m") == {}
@@ -179,6 +181,10 @@ def test_scan_plan_targets_one_receiver_and_cannot_change_storage(tmp_path):
                     {"DWELL_CENTER_HZ": -5}, {"PRIORITY_FM_HZ": [146.52]},
                     {"SSB_DIALS": {"7650000": [7268000, "AM"]}}, {"VOICE_FILTER": "false"},
                     {"SSB_SEARCH": "false"},
+                    {"DWELL_SEC": 0}, {"DWELL_SEC": True}, {"DWELL_SEC": 3601},
+                    {"FM_NOTCH_OFFSETS_HZ": {"147090000": [4600]}},
+                    {**plan, "FM_NOTCH_OFFSETS_HZ": {"147090000": [300]}},
+                    {**plan, "FM_NOTCH_OFFSETS_HZ": {"147090000": [4600, 4601]}},
                     {"FFT_INTERVAL": 0}, {"SCAN_DURATIONS_SEC": {"2": 30}}]:
         file.write_text(json.dumps({"70cm": invalid}))
         with pytest.raises(ValueError):
@@ -186,10 +192,16 @@ def test_scan_plan_targets_one_receiver_and_cannot_change_storage(tmp_path):
 
 
 def test_priority_recorders_cannot_be_disabled_by_noise_guard():
+    import numpy as np
+
     path = Path(__file__).resolve().parents[2] / "decoders/unified-sdr/unified_sdr.py"
     cls = next(n for n in ast.parse(path.read_text()).body
                if isinstance(n, ast.ClassDef) and n.name == "FFTDetector")
-    scope = dict(threading=threading, time=time, NOISE_GUARD_ROLLOVERS=3, NOISE_GUARD_COOLDOWN_SEC=1800)
+    clock = Mock()
+    clock.time.return_value = 1000
+    scope = dict(threading=threading, time=clock, NOISE_GUARD_ROLLOVERS=3, NOISE_GUARD_COOLDOWN_SEC=1800,
+                 np=np, ENERGY_THRESH=10, DYN_SLOT_FREQ_TOLERANCE_HZ=7500,
+                 fm_data_channel=lambda f: f == 144390000)
     exec(compile(ast.Module(body=[cls], type_ignores=[]), str(path), "exec"), scope)
     tb = Mock(dyn_cw=[], dyn_acars=[])
     protected = dict(freq=146880000, priority=True, recorder=Mock(consecutive_rollovers=3))
@@ -197,10 +209,34 @@ def test_priority_recorders_cannot_be_disabled_by_noise_guard():
     noise["recorder"].sustained_fm_noise.return_value = True
     tb.dyn_fm = [protected, noise]
     detector = scope["FFTDetector"](tb, None)
-    detector._noise_guard()
-    assert set(detector.noise_blocklist) == {146110000}
-    assert detector.noise_blocklist[146110000] <= time.time() + 15
+    freq = noise["freq"]
+    bins = freq + np.arange(-20000, 20000, 150)
+    snr = np.where(abs(bins - freq) < 500, 23.0, 0.0)
+    for wait in (15, 60, 180, 300, 300):
+        detector._noise_guard(bins, snr)
+        assert set(detector.fm_hiss) == {freq}
+        assert not detector._is_blocklisted(freq)  # never apply FM hiss history to CW
+        assert detector._fm_waiting(freq, freq, 25)
+        assert detector._fm_waiting(freq + 8100, freq + 8100, 12)
+        assert not detector._fm_waiting(freq + 12500, freq + 12500, 12)
+        clock.time.return_value += wait
+        assert not detector._fm_waiting(freq, freq, 25)
+    assert tb._free_fm_slot.call_count == 5
+    tb._free_fm_slot.reset_mock()
+    detector._noise_guard(bins, snr)
     tb._free_fm_slot.assert_called_once_with(noise)
+    assert not detector._fm_waiting(freq, freq, 30)
+    assert not detector.fm_hiss
+    detector._noise_guard(bins, snr)
+    assert not detector._fm_waiting(freq + 4000, freq + 4000, 19)
+    assert not detector.fm_hiss
+    detector._noise_guard(bins, snr)
+    tb.dyn_fm = [protected]
+    clock.time.return_value += 901
+    detector._noise_guard(bins, snr)
+    assert not detector.fm_hiss
+    detector.fm_hiss[144388000] = (3, 5000, 4800, (bins, snr))
+    assert not detector._fm_waiting(144390000, 144390000, 11)
 
 
 def test_search_sideband_is_limited_to_phone_and_avoids_priority_targets():
@@ -227,6 +263,10 @@ def test_search_sideband_is_limited_to_phone_and_avoids_priority_targets():
         expected = (dial, "USB" if sign == 1 else "LSB")
         assert select(center, freqs, frame, None) == expected
         assert select(center, freqs, frame, expected) is None
+        assert select(center, freqs, frame, None, frame * 0.1) is None
+        prior = np.ones_like(frame)
+        prior[(audio > 10280) & (audio < 12970)] = 100
+        assert select(center, freqs, frame + prior - 1, None, prior) == expected
     for center in (162707500, 10600000, 52507500):
         freqs = center + np.arange(-8192, 8192) * 2400000 / 16384
         frame = np.where(abs(freqs - center - 52000) < 1250, 1e6, 1.0)

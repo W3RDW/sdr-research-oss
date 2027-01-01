@@ -399,3 +399,18 @@ def test_guard_releases_only_sustained_noise(capture, tmp_path):
     assert rec.sustained_fm_noise()
     rec.close_if_recording()
     assert not rec.sustained_fm_noise()
+
+
+@pytest.mark.parametrize("gain,voice,release", [(1, False, False), (12, False, True), (12, True, False)])
+def test_guard_distinguishes_overrange_hiss_from_voice(capture, tmp_path, gain, voice, release):
+    rec = capture.SquelchRecorder(146110000, 48000, str(tmp_path), rf_gated=True)
+    rec.voice_filter = True
+    t = np.arange(48000 * 7) / 48000
+    hiss = np.diff(np.random.default_rng(27).normal(0, 0.08, len(t)), prepend=0)
+    pitch = 700 + (np.arange(len(t)) // 4800 % 4) * 400
+    samples = hiss + (0.30 if voice else 0.060) * np.sin(2 * np.pi * t * pitch)
+    feed(rec, samples * gain, 1)
+    assert rec._weak_frames > rec._fm_frames * 0.03
+    assert rec.sustained_fm_noise() is release
+    rec.close_if_recording()
+    assert bool(list(tmp_path.glob("*.wav"))) is not release

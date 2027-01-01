@@ -31,7 +31,8 @@ def load_scan_plan(directory, capture_id):
             plan = json.load(f).get(capture_id, {})
     except FileNotFoundError:
         return {}
-    allowed = {"SCAN_CENTERS", "SCAN_DURATIONS_SEC", "FM_RECORD_BANDS_HZ",
+    allowed = {"SCAN_CENTERS", "SCAN_DURATIONS_SEC", "FM_RECORD_BANDS_HZ", "DWELL_SEC",
+               "FM_NOTCH_OFFSETS_HZ",
                "FFT_INTERVAL", "SLOT_RECYCLE_SEC", "AUTO_SQUELCH_MARGIN_DB",
                "DWELL_CENTER_HZ", "PRIORITY_FM_HZ", "SSB_DIALS", "VOICE_FILTER", "SSB_SEARCH"}
     if not isinstance(plan, dict) or plan.keys() - allowed:
@@ -42,6 +43,9 @@ def load_scan_plan(directory, capture_id):
     dwell = plan.get("DWELL_CENTER_HZ", 1)
     if type(dwell) is not int or not 0 < dwell < 2**32:
         raise ValueError("Invalid primary center")
+    seconds = plan.get("DWELL_SEC", 60)
+    if type(seconds) not in (int, float) or not 0 < seconds <= 3600:
+        raise ValueError("Invalid primary dwell")
     if type(plan.get("VOICE_FILTER", False)) is not bool:
         raise ValueError("VOICE_FILTER must be a boolean")
     if type(plan.get("SSB_SEARCH", False)) is not bool:
@@ -49,6 +53,15 @@ def load_scan_plan(directory, capture_id):
     priority = plan.get("PRIORITY_FM_HZ", [])
     if not isinstance(priority, list) or any(type(f) is not int or f <= 0 for f in priority):
         raise ValueError("Priority channels must be integer Hz")
+    notches = plan.get("FM_NOTCH_OFFSETS_HZ", {})
+    if not isinstance(notches, dict):
+        raise ValueError("Expected a map of FM channels to signed offsets")
+    for channel, offsets in notches.items():
+        if (channel not in {str(f) for f in priority} or not isinstance(offsets, list)
+                or not 1 <= len(offsets) <= 4
+                or any(type(x) is not int or not 4000 <= abs(x) <= 9500 for x in offsets)
+                or any(abs(x - y) < 1000 for i, x in enumerate(offsets) for y in offsets[:i])):
+            raise ValueError("Invalid priority FM notch offsets")
     dials = plan.get("SSB_DIALS", {})
     if not isinstance(dials, dict):
         raise ValueError("Expected one SSB dial per center")
@@ -84,7 +97,7 @@ OSMOSDR_ARGS   = os.getenv("OSMOSDR_ARGS", "")
 SAMPLE_RATE    = int(os.getenv("SAMPLE_RATE", "2400000"))
 DWELL_CENTER   = int(scan_setting("DWELL_CENTER_HZ", "146000000"))
 SCAN_CENTERS   = SCAN_PLAN["SCAN_CENTERS"] if "SCAN_CENTERS" in SCAN_PLAN else json.loads(os.getenv("SCAN_CENTERS", "[]"))
-DWELL_SEC      = float(os.getenv("DWELL_SEC", "60"))
+DWELL_SEC      = float(scan_setting("DWELL_SEC", "60"))
 SCAN_SEC       = float(os.getenv("SCAN_SEC", "5"))
 SCAN_DURATIONS = SCAN_PLAN.get("SCAN_DURATIONS_SEC", {})
 WX_CHANNELS = tuple(range(162_400_000, 162_550_001, 25_000))
@@ -200,8 +213,17 @@ PHONE_WINDOWS = (
 )
 
 
+def fm_data_channel(freq):
+    return (144_370_000 <= freq <= 144_410_000 or 144_490_000 <= freq <= 144_510_000
+            or 145_790_000 <= freq <= 145_845_000 or freq in WX_CHANNELS)
+
+
 def validate_channels():
     centers = [DWELL_CENTER, *SCAN_CENTERS]
+    if "DWELL_SEC" in SCAN_PLAN and DWELL_SEC <= RF_SETTLE_SEC:
+        raise ValueError("Primary dwell must exceed receiver settling time")
+    if any(fm_data_channel(int(f)) for f in SCAN_PLAN.get("FM_NOTCH_OFFSETS_HZ", {})):
+        raise ValueError("Notches are for priority FM voice only")
     for center in centers:
         channels = priority_channels(center)
         if len(channels) > NUM_DYN_FM:
@@ -624,8 +646,14 @@ class SquelchRecorder(gr.sync_block):
         # Let other channels use this dynamic slot after six seconds of
         # gate-open hiss. A protected channel never takes this path.
         with self._lock:
-            return (self.state == self.RECORDING and self._amateur_fm
-                    and self._fm_frames >= 600 and self._voice_frames < self._fm_frames * 0.01
+            if self.state != self.RECORDING or not self._amateur_fm or self._fm_frames < 600:
+                return False
+            # Above 0 dB active RMS the discriminator is already past
+            # full deviation. Incidental low-frequency peaks in that hiss
+            # cannot qualify for the weak-speech fallback on close.
+            if self._nactive and self._sumsq >= self._nactive:
+                return self._voice_frames < self._fm_frames * 0.03
+            return (self._voice_frames < self._fm_frames * 0.01
                     and self._weak_frames < self._fm_frames * 0.03)
 
     def _steady_cw(self):
@@ -933,6 +961,19 @@ def channel_filter_plan(sample_rate, output_rate, cutoff, transition, intermedia
     return first_decim, first_taps, second_decim, second_taps, noise_gain
 
 
+def fm_notch_taps(offsets):
+    """Remove narrow lines on just the affected side of a complex FM channel."""
+    if not offsets:
+        return [1.0 + 0j]
+    n = np.arange(-144, 145)
+    low = np.sinc(700 * n / AUDIO_RATE_FM) * np.hamming(len(n))
+    low /= low.sum()
+    taps = (n == 0).astype(complex)
+    for offset in offsets:
+        taps -= low * np.exp(2j * np.pi * offset * n / AUDIO_RATE_FM)
+    return taps.tolist()
+
+
 class ChannelFilter(gr.hier_block2):
     def __init__(self, plan, offset, sample_rate):
         gr.hier_block2.__init__(self, "channel filter",
@@ -954,7 +995,7 @@ class ChannelFilter(gr.hier_block2):
 # ---------------------------------------------------------------------------
 # Flowgraph
 # ---------------------------------------------------------------------------
-def find_sideband(center, freqs, frame, reserved):
+def find_sideband(center, freqs, frame, reserved, previous=None):
     """Estimate a voice dial from distributed energy on a 1 kHz tuning grid.
 
     A single strong carrier can leak into several FFT bins. Use separated
@@ -989,6 +1030,15 @@ def find_sideband(center, freqs, frame, reserved):
         ratio = voice / np.maximum(floor[:, None], 1e-24)
         # A voice-like distribution needs energy on both sides of 1.4 kHz.
         good = ((ratio[:, :5] > 3).sum(axis=1) >= 2) & ((ratio[:, 6:] > 3).sum(axis=1) >= 2)
+        if previous is not None:
+            # A stable wide spur can outscore a weaker speaker indefinitely.
+            # Look for a rise across several voice bins relative to local
+            # noise, so a common gain step doesn't look like modulation.
+            prior = previous[bins]
+            old_floor = np.maximum(np.median(prior[:, :12], axis=1),
+                                   np.median(prior[:, -9:], axis=1))
+            old_ratio = prior[:, 15:28] / np.maximum(old_floor[:, None], 1e-24)
+            good &= ((ratio > 3) & (ratio > 3 * old_ratio)).sum(axis=1) >= 3
         score = np.where(good, np.minimum(ratio, 30).mean(axis=1), 0)
         idx = int(np.argmax(score))
         if score[idx] > max(best, 4):
@@ -1011,19 +1061,28 @@ class SidebandMonitor:
         self.rec = SquelchRecorder(0, self.rate, VOICE_DIR, inhibited=True, rf_gated=True)
         self.rec.pcm_gain = 1.0
         self.armed = False
-        tb.connect(tb.src, self.channel, self.restore, analog.feedforward_agc_cc(160, 0.6),
+        self.previous = None
+        # The feed-forward AGC delays audio by its window length minus one.
+        # Apply the same delay to the RF gate to preserve word endings.
+        window = 160
+        tb.connect(tb.src, self.channel, self.restore, analog.feedforward_agc_cc(window, 0.6),
                    blocks.complex_to_real(), (self.rec, 0))
-        tb.connect(self.channel, self.gate, blocks.complex_to_mag_squared(), (self.rec, 1))
+        tb.connect(self.channel, self.gate, blocks.complex_to_mag_squared(),
+                   blocks.delay(gr.sizeof_float, window - 1), (self.rec, 1))
 
     def deactivate(self):
         self.rec.deactivate()
         self.armed = False
+        self.previous = None
 
     def search(self, center, freqs, frame, normalization):
+        previous, self.previous = self.previous, frame
+        if previous is None:
+            return  # first settled frame after tuning is the reference
         if self.armed and (self.rec.state == self.rec.RECORDING or time.monotonic() < self.hold_until):
             return
         reserved = SCAN_PLAN.get("SSB_DIALS", {}).get(str(center))
-        spec = find_sideband(center, freqs, frame, reserved)
+        spec = find_sideband(center, freqs, frame, reserved, previous)
         if not spec:
             return
         if self.armed and spec != (self.rec.freq_hz, self.rec.sideband):
@@ -1176,10 +1235,17 @@ class UnifiedSDR(gr.top_block):
             dc_block = filter.dc_blocker_ff(128, True)
             rec = SquelchRecorder(0, AUDIO_RATE_FM, VOICE_DIR, inhibited=True, rf_gated=True)
             probe = analog.probe_avg_mag_sqrd_c(0, 0.001)
-            self.connect(self.src, xlate, nbfm, dc_block, (rec, 0))
-            self.connect(xlate, rf_squelch, gate, (rec, 1))
-            self.connect(xlate, probe)
+            self.connect(self.src, xlate)
+            notch = None
+            if SCAN_PLAN.get("FM_NOTCH_OFFSETS_HZ"):
+                notch = filter.fir_filter_ccc(1, fm_notch_taps([]))
+                self.connect(xlate, notch)
+            channel = notch if notch is not None else xlate
+            self.connect(channel, nbfm, dc_block, (rec, 0))
+            self.connect(channel, rf_squelch, gate, (rec, 1))
+            self.connect(channel, probe)
             self.dyn_fm.append({
+                "notch": notch,
                 "xlate": xlate, "rf_squelch": rf_squelch,
                 "nbfm": nbfm, "dc_block": dc_block, "gate": gate, "recorder": rec, "probe": probe,
                 "sq_state": {},
@@ -1308,6 +1374,11 @@ class UnifiedSDR(gr.top_block):
         offset = freq_hz - self.get_center_hz()
         out_dir = route_voice_dir(freq_hz)
         target["xlate"].set_center_freq(offset)
+        if target.get("notch") is not None:
+            offsets = SCAN_PLAN["FM_NOTCH_OFFSETS_HZ"].get(str(freq_hz)) if priority else None
+            target["notch"].set_taps(fm_notch_taps(offsets))
+            if offsets:
+                print(f"[FM] {freq_hz} Hz notch offsets {offsets}", flush=True)
         target["priority"] = priority
         target["recorder"].activate(freq_hz, out_dir, settle_sec=0.05)
         target["sq_state"].clear()
@@ -1454,8 +1525,9 @@ class FFTDetector(threading.Thread):
         self.tb = tb
         self.status_writer = status_writer
         self.detections = []
-        # freq_hz -> blocklist expiry time (noise guard)
+        # Keep the sustained hiss history separate from rollover protection.
         self.noise_blocklist = {}
+        self.fm_hiss = {}
 
     def run(self):
         while True:
@@ -1465,19 +1537,21 @@ class FFTDetector(threading.Thread):
                     if time.time() < self.tb.settle_until:
                         self.tb.fft_sink.reset()
                         continue
-                    self._noise_guard()
                     self._scan_fft()
             except Exception as e:
                 print(f"[FFT] Error: {e}", flush=True)
 
-    def _noise_guard(self):
-        """Blocklist frequencies whose recorder only produces max-duration rollovers."""
+    def _noise_guard(self, freqs, snr):
+        """Free noisy slots and remember the nearby spectrum for early recovery."""
         if NOISE_GUARD_ROLLOVERS <= 0:
             return
         now = time.time()
         for f, expiry in list(self.noise_blocklist.items()):
             if now >= expiry:
                 del self.noise_blocklist[f]
+        for f, (_, forget, _, _) in list(self.fm_hiss.items()):
+            if now >= forget:
+                del self.fm_hiss[f]
         for slots, free in ((self.tb.dyn_fm, self.tb._free_fm_slot),
                             (self.tb.dyn_cw, self.tb._free_cw_slot),
                             (self.tb.dyn_acars, self.tb._free_acars_slot)):
@@ -1486,7 +1560,17 @@ class FFTDetector(threading.Thread):
                 if freq is None or slot.get("priority"):
                     continue
                 if slots is self.tb.dyn_fm and slot["recorder"].sustained_fm_noise():
-                    self.noise_blocklist[freq] = now + min(15, NOISE_GUARD_COOLDOWN_SEC)
+                    # Include sidebands inside the filter, leaving a distinct
+                    # 12.5 kHz adjacent channel available for discovery.
+                    key = self._hiss_key(freq)
+                    count = self.fm_hiss[key][0] + 1 if key is not None else 1
+                    if key is None:
+                        key = freq
+                    delay = min((15, 60, 180, 300)[min(count, 4) - 1], NOISE_GUARD_COOLDOWN_SEC)
+                    left, right = np.searchsorted(freqs, [key - 10500, key + 10500])
+                    reference = (freqs[left:right].copy(), snr[left:right].copy())
+                    self.fm_hiss[key] = (count, now + 900, now + delay, reference)
+                    print(f"[GUARD] FM hiss {key} Hz, retry in {delay:.0f}s or on a new peak", flush=True)
                     free(slot)
                     continue
                 if slot["recorder"].consecutive_rollovers >= NOISE_GUARD_ROLLOVERS:
@@ -1499,6 +1583,23 @@ class FFTDetector(threading.Thread):
     def _is_blocklisted(self, freq_hz):
         return any(abs(freq_hz - f) <= DYN_SLOT_FREQ_TOLERANCE_HZ
                    for f in self.noise_blocklist)
+
+    def _hiss_key(self, freq):
+        return min((f for f in self.fm_hiss if abs(freq - f) <= 9500),
+                   key=lambda f: abs(freq - f), default=None)
+
+    def _fm_waiting(self, freq, peak, snr):
+        if not self.fm_hiss or fm_data_channel(freq):
+            return False
+        key = self._hiss_key(freq)
+        if key is None:
+            return False
+        _, _, retry, (bins, levels) = self.fm_hiss[key]
+        nearby = levels[np.abs(bins - peak) <= 800]
+        if len(nearby) and snr >= max(ENERGY_THRESH, float(nearby.max())) + 6:
+            del self.fm_hiss[key]
+            return False
+        return time.time() < retry
 
     _fft_empty_count = 0
 
@@ -1528,6 +1629,7 @@ class FFTDetector(threading.Thread):
 
         # Use median noise floor as baseline; detect peaks above it
         noise_floor = float(np.median(power_db))
+        self._noise_guard(freqs, power_db - noise_floor)
         threshold = noise_floor + ENERGY_THRESH
         above = power_db > threshold
 
@@ -1629,8 +1731,19 @@ class FFTDetector(threading.Thread):
                 if (FIXED_MONITOR_ENABLED and center_hz == DWELL_CENTER
                         and abs(channel - self.tb.fixed_freq) <= DYN_SLOT_FREQ_TOLERANCE_HZ):
                     continue
+                if self._fm_waiting(channel, peak_freq, peak_power - noise_floor):
+                    continue
                 fm_channels.add(channel)
-                self.tb._assign_fm_slot(channel, fm_floor)
+                # Seed the gate with the surrounding passband, excluding
+                # the signal itself. Keep data and reserved paths independent.
+                floor = fm_floor
+                if not fm_data_channel(channel):
+                    a, b, c, d = np.searchsorted(freqs, [channel - 40000, channel - 12000,
+                                                         channel + 12000, channel + 40000])
+                    neighbors = np.concatenate((power_db[a:b], power_db[c:d]))
+                    if len(neighbors) >= 16:
+                        floor += max(0.0, float(np.median(neighbors)) - noise_floor)
+                self.tb._assign_fm_slot(channel, floor)
             elif slot_mode == "CW":
                 # The noise floor on a wide HF sweep can vary substantially
                 # across the passband. Reject broadband humps and avoid seeding

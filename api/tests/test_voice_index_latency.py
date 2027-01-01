@@ -268,6 +268,7 @@ def test_cw_announcements_survive_failed_listing_without_restarting_walk(tmp_pat
 
     async def exercise():
         cw = indexer._CWListing(directory, ["hf"])
+        cw.first_check = time.monotonic() - 1000
         await cw.index_ready("text", {}, {})
         await cw.batch
         assert work.call_args.kwargs["partial"]
@@ -278,6 +279,61 @@ def test_cw_announcements_survive_failed_listing_without_restarting_walk(tmp_pat
         assert work.call_count == listing.call_count == 1
 
     asyncio.run(exercise())
+
+
+def test_healthy_cw_announcements_rotate_and_slow_scan_has_a_rest(monkeypatch):
+    names = [f"cw_7030000_{1700000000 + i}.wav" for i in range(80)]
+    hints = Mock(return_value=(names, True))
+    clock = Mock()
+    clock.monotonic.return_value = 10
+    clock.time.return_value = 1700000100
+    monkeypatch.setattr(indexer, "_cw_announcements", hints)
+    monkeypatch.setattr(indexer, "_time", clock)
+    walk = Mock(return_value=(1700000100, []))
+    monkeypatch.setattr(indexer._CWListing, "_read", walk)
+
+    async def exercise():
+        cw = indexer._CWListing("cw", ["hf"])
+        cw.hints = asyncio.get_running_loop().create_future()
+        assert await cw.poll() is None
+        cw.hints.set_result((names, True))
+        for i in (0, 32, 64):
+            batch = await cw._new_clips()
+            assert batch[:16] == names[i:i+16]
+            cw.announced.update((n, clock.monotonic()) for n in batch)
+            assert await cw.poll() is None
+            clock.monotonic.return_value += 90
+        walk.assert_not_called()
+        clock.monotonic.return_value = 1000
+        assert await cw.poll(timeout=2)
+        clock.monotonic.return_value = 2700
+        assert await cw.poll() is None
+        walk.assert_called_once()
+        hints.return_value = ([], False)
+        await cw._new_clips()
+        assert await cw.poll(timeout=2)
+        assert walk.call_count == 2
+
+    asyncio.run(exercise())
+
+
+def test_delayed_cw_announcement_bypasses_filename_cutoff_only_in_partial_batch(tmp_path, monkeypatch):
+    audio = tmp_path / "cw"
+    audio.mkdir()
+    name = "cw_7030000_1700000000.wav"
+    (audio / name).write_bytes(b"fixture")
+    os.utime(audio / name, (1700005000, 1700005000))
+    db = Mock()
+    db.query.return_value.filter.return_value.first.return_value = indexer.Recording(mode="cw")
+    monkeypatch.setattr(indexer, "SessionLocal", lambda: db)
+    monkeypatch.setattr(indexer, "_last_index_scan_ts", {"cw:cw": 1700006000})
+    monkeypatch.setattr(indexer, "_deferred_scans", {})
+    args = ("cw", str(audio), str(tmp_path), {"remaining": 0})
+    indexer.index_directory(*args, listing=(1700006010, [name]), partial=True)
+    db.query.assert_called_once_with(indexer.Recording)
+    indexer.index_directory(*args, listing=(1700006010, [name]))
+    db.query.assert_called_once_with(indexer.Recording)
+    db.rollback.assert_not_called()
 
 
 def test_between_scans_checks_pending_voice_and_cw_with_no_extra_walk(monkeypatch):
