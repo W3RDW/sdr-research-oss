@@ -1,3 +1,4 @@
+import CoreLocation
 import XCTest
 @testable import SDR
 
@@ -325,6 +326,31 @@ final class OrbitTests: XCTestCase {
                 XCTAssertEqual(a.maxElevation, b.elevation, accuracy: 1)
             }
         }
+    }
+
+    /// A pass drawn on the map starts and ends at the edge of the area the station can see.
+    func testPassRunsFromHorizonToHorizon() throws {
+        let passes = try JSONDecoder().decode([Pass].self, from: Fixture.data("passes"))
+        XCTAssertFalse(passes.isEmpty)
+        for pass in passes {
+            let orbit = try XCTUnwrap(Orbit(line1: pass.line1, line2: pass.line2))
+            let path = orbit.groundPath(from: Date(timeIntervalSince1970: pass.rise), to: Date(timeIntervalSince1970: pass.set), steps: 40).flatMap { $0 }
+            let high = try XCTUnwrap(orbit.ground(at: Date(timeIntervalSince1970: pass.peak))).altitude
+            let edge = Orbit.horizon(latitude: 38.5, longitude: -98.5, altitude: high).map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) }
+            XCTAssertEqual(path.count, 41)
+            for end in [path[0], path[40]] {
+                let gap = edge.map { $0.distance(from: CLLocation(latitude: end.latitude, longitude: end.longitude)) }.min()!
+                XCTAssertLessThan(gap, 130_000, pass.name) // the outline is thousands of km across
+            }
+        }
+    }
+
+    func testPathSplitsAtTheDateLine() throws {
+        let iss = try XCTUnwrap(JSONDecoder().decode([Pass].self, from: Fixture.data("passes")).first)
+        let start = Date(timeIntervalSince1970: iss.rise)
+        let lines = try XCTUnwrap(Orbit(line1: iss.line1, line2: iss.line2)).groundPath(from: start, to: start.addingTimeInterval(95 * 60), steps: 95)
+        XCTAssertEqual(lines.count, 2)
+        for line in lines { for (a, b) in zip(line, line.dropFirst()) { XCTAssertLessThan(abs(a.longitude - b.longitude), 180) } }
     }
 
     func testRejectsNonsense() { XCTAssertNil(Orbit(line1: "1 hello", line2: "2 world")) }

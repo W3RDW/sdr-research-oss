@@ -5,7 +5,7 @@ with any server you can reach, and you can add several and switch between them.
 
 - **Live**: new transmissions as they arrive, with a scanner that keeps playing when the phone is locked.
 - **Recordings**: search, filters, transcripts, waveform player, tags, sharing.
-- **Map** and **Spectrum**: repeaters, aircraft, APRS and ships; signals the radios hear now.
+- **Map** and **Spectrum**: repeaters, aircraft, APRS, ships and satellite passes; signals the radios hear now.
 - **More**: satellite passes (worked out on the device), propagation, FT8/WSPR, weather, SSTV, callsign
   lookup, activity, logbook, alerts, station status.
 

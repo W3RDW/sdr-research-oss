@@ -198,6 +198,37 @@ struct Orbit {
         return Ground(latitude: lat * 180 / .pi, longitude: atan2(p.y, p.x) * 180 / .pi, altitude: flat / cos(lat) - a * c)
     }
 
+    /// The path over the ground, split where it crosses the date line.
+    func groundPath(from start: Date, to end: Date, steps: Int) -> [[Ground]] {
+        Self.split((0...steps).compactMap { ground(at: start.addingTimeInterval(end.timeIntervalSince(start) * Double($0) / Double(steps))) })
+    }
+
+    /// Where a satellite this high (km) is just on the horizon as seen from a place, every 3 degrees around it.
+    /// On a flat map this is an egg shape rather than a circle.
+    static func horizon(latitude: Double, longitude: Double, altitude: Double) -> [Ground] {
+        let reach = acos(6371 / (6371 + max(altitude, 0))), lat = latitude * .pi / 180
+        return stride(from: 0.0, through: 360, by: 3).map { bearing in
+            let b = bearing * .pi / 180
+            let there = asin(sin(lat) * cos(reach) + cos(lat) * sin(reach) * cos(b))
+            let turn = atan2(sin(b) * sin(reach) * cos(lat), cos(reach) - sin(lat) * sin(there))
+            return Ground(latitude: there * 180 / .pi, longitude: remainder(longitude + turn * 180 / .pi, 360), altitude: 0)
+        }
+    }
+
+    private static func split(_ path: [Ground]) -> [[Ground]] {
+        var lines: [[Ground]] = [[]]
+        for spot in path {
+            if let last = lines[lines.count - 1].last, abs(last.longitude - spot.longitude) > 180 { lines.append([]) }
+            lines[lines.count - 1].append(spot)
+        }
+        return lines.filter { $0.count > 1 }
+    }
+
+    /// The edge of the area a station can see during a pass.
+    func horizon(during pass: Pass, latitude: Double, longitude: Double) -> [[Ground]] {
+        Self.split(Self.horizon(latitude: latitude, longitude: longitude, altitude: ground(at: pass.peak)?.altitude ?? 400))
+    }
+
     struct Sky { var azimuth, elevation, range, rangeRate: Double }
 
     func sky(at date: Date, latitude: Double, longitude: Double) -> Sky? {

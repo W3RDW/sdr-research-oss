@@ -212,28 +212,44 @@ private struct PassDetail: View {
     let satellite: SatellitePasses.Satellite
     let orbit: Orbit
     @State private var station: StationCenter?
+    @State private var now = Date.now
 
     var body: some View {
         List {
-            TimelineView(.periodic(from: .now, by: 1)) { clock in
-                let sky = station.flatMap { s in s.latitude.flatMap { lat in s.longitude.flatMap { orbit.sky(at: clock.date, latitude: lat, longitude: $0) } } }
+            let sky = station.flatMap { s in s.latitude.flatMap { lat in s.longitude.flatMap { orbit.sky(at: now, latitude: lat, longitude: $0) } } }
+            Section {
+                SkyPlot(pass: pass, now: now).frame(height: 280)
+                if let sky, sky.elevation > 0 { LabeledContent("Right now", value: "\(Int(sky.elevation))° up, \(Format.compass(sky.azimuth)) (\(Int(sky.azimuth))°)") }
+            }
+            if let lat = station?.latitude, let lon = station?.longitude {
+                let here = CLLocationCoordinate2D(latitude: lat, longitude: lon)
                 Section {
-                    SkyPlot(pass: pass, now: clock.date).frame(height: 280)
-                    if let sky, sky.elevation > 0 { LabeledContent("Right now", value: "\(Int(sky.elevation))° up, \(Self.compass(sky.azimuth)) (\(Int(sky.azimuth))°)") }
-                }
-                Section("Frequencies") {
-                    ForEach(satellite.frequencies ?? [], id: \.self) { f in
-                        LabeledContent {
-                            VStack(alignment: .trailing) {
-                                Text("\(f.mhz.formatted(.number.precision(.fractionLength(3...4)))) MHz").monospacedDigit()
-                                if let sky, sky.elevation > 0 {
-                                    // Downlinks arrive shifted; uplinks have to be sent shifted the other way.
-                                    let shift = (f.direction == "uplink" ? 1 : -1) * f.mhz * sky.rangeRate / 299_792.458
-                                    Text("tune \((f.mhz + shift).formatted(.number.precision(.fractionLength(4))))").font(.caption).foregroundStyle(.green)
-                                }
-                            }
-                        } label: { Text(f.mode ?? ""); if let direction = f.direction { Text(direction.capitalized) } }
+                    Map(initialPosition: PassPath.camera(pass, orbit, around: here), interactionModes: []) {
+                        PassPath(pass: pass, orbit: orbit, station: here)
+                        Annotation("Station", coordinate: here) {
+                            Image(systemName: "antenna.radiowaves.left.and.right.circle.fill").font(.title2).foregroundStyle(.white, .red)
+                        }
+                        .annotationTitles(.hidden)
+                        if (pass.rise...pass.set).contains(now), let spot = orbit.ground(at: now) {
+                            Annotation(satellite.name, coordinate: spot.coordinate) { PassPath.marker }.annotationTitles(.hidden)
+                        }
                     }
+                    .frame(height: 300).listRowInsets(EdgeInsets())
+                    .accessibilityLabel("Map of the pass")
+                } footer: { Text("The outline shows where the satellite is above the station's horizon.") }
+            }
+            Section("Frequencies") {
+                ForEach(satellite.frequencies ?? [], id: \.self) { f in
+                    LabeledContent {
+                        VStack(alignment: .trailing) {
+                            Text("\(f.mhz.formatted(.number.precision(.fractionLength(3...4)))) MHz").monospacedDigit()
+                            if let sky, sky.elevation > 0 {
+                                // Downlinks arrive shifted; uplinks have to be sent shifted the other way.
+                                let shift = (f.direction == "uplink" ? 1 : -1) * f.mhz * sky.rangeRate / 299_792.458
+                                Text("tune \((f.mhz + shift).formatted(.number.precision(.fractionLength(4))))").font(.caption).foregroundStyle(.green)
+                            }
+                        }
+                    } label: { Text(f.mode ?? ""); if let direction = f.direction { Text(direction.capitalized) } }
                 }
             }
             Section("Times") {
@@ -246,15 +262,62 @@ private struct PassDetail: View {
         .navigationTitle(satellite.name)
         .navigationBarTitleDisplayMode(.inline)
         .task { station = try? await model.client!.get("/repeaters/station") }
+        .task { while !Task.isCancelled { now = .now; try? await Task.sleep(for: .seconds(1)) } }
     }
 
     private func when(_ date: Date, _ point: Orbit.Pass.Point?) -> String {
-        date.formatted(date: .omitted, time: .standard) + (point.map { ", \(Self.compass($0.azimuth))" } ?? "")
+        date.formatted(date: .omitted, time: .standard) + (point.map { ", \(Format.compass($0.azimuth))" } ?? "")
+    }
+}
+
+/// One pass on a map: the area the station can see, and the path through it with rise and set times.
+struct PassPath: MapContent {
+    let pass: Orbit.Pass
+    let orbit: Orbit
+    let station: CLLocationCoordinate2D
+
+    static var marker: some View {
+        Image(systemName: "sparkles").font(.caption.weight(.bold)).foregroundStyle(.white).frame(width: 24, height: 24).background(.orange, in: .circle)
     }
 
-    static func compass(_ degrees: Double) -> String {
-        ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Int((degrees / 45).rounded()) % 8]
+    /// Everything in `body`, with a margin.
+    static func camera(_ pass: Orbit.Pass, _ orbit: Orbit, around station: CLLocationCoordinate2D) -> MapCameraPosition {
+        let edge = orbit.horizon(during: pass, latitude: station.latitude, longitude: station.longitude).flatMap { $0 }
+        let west = edge.map { remainder($0.longitude - station.longitude, 360) }, lat = edge.map(\.latitude)
+        guard let top = lat.max(), let bottom = lat.min(), let left = west.min(), let right = west.max() else { return .automatic }
+        // Measured from the station so an area across the date line stays in one piece.
+        let a = MKMapPoint(.init(latitude: min(top, 84), longitude: 0)), b = MKMapPoint(.init(latitude: max(bottom, -84), longitude: 0))
+        let world = MKMapSize.world.width, middle = MKMapPoint(station)
+        let rect = MKMapRect(x: middle.x + left / 360 * world, y: a.y, width: (right - left) / 360 * world, height: b.y - a.y)
+        return .rect(rect.insetBy(dx: -rect.width * 0.08, dy: -rect.height * 0.08))
     }
+
+    var body: some MapContent {
+        let edge = orbit.horizon(during: pass, latitude: station.latitude, longitude: station.longitude)
+        if edge.count == 1 { MapPolygon(coordinates: edge[0].map(\.coordinate)).foregroundStyle(.indigo.opacity(0.08)) }
+        ForEach(Array(edge.enumerated()), id: \.offset) { _, line in
+            MapPolyline(coordinates: line.map(\.coordinate)).stroke(.indigo.opacity(0.6), lineWidth: 1)
+        }
+        ForEach(Array(orbit.groundPath(from: pass.rise, to: pass.set, steps: 40).enumerated()), id: \.offset) { _, line in
+            MapPolyline(coordinates: line.map(\.coordinate)).stroke(.indigo, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+        }
+        time(pass.rise, "Rises")
+        time(pass.set, "Sets")
+    }
+
+    @MapContentBuilder private func time(_ date: Date, _ word: String) -> some MapContent {
+        if let spot = orbit.ground(at: date) {
+            Annotation(word, coordinate: spot.coordinate) {
+                Text("\(word) \(date.formatted(date: .omitted, time: .shortened))").font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 6).padding(.vertical, 3).background(.regularMaterial, in: .capsule)
+            }
+            .annotationTitles(.hidden)
+        }
+    }
+}
+
+extension Orbit.Ground {
+    var coordinate: CLLocationCoordinate2D { .init(latitude: latitude, longitude: longitude) }
 }
 
 /// The path across the sky: north at the top, straight up in the middle.
