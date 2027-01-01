@@ -452,7 +452,7 @@ export default function LogbookPage() {
   const pageSize = 50;
 
   // Fetch voice/cw recordings with callsign tags (paginate to get a good sample)
-  const { data: voiceData, isLoading: voiceLoading } = useQuery({
+  const { data: voiceData, isLoading: voiceLoading, error: voiceError } = useQuery({
     queryKey: ["logbook-voice"],
     queryFn: async () => {
       const allRecordings: Recording[] = [];
@@ -463,9 +463,10 @@ export default function LogbookPage() {
         const res = await browseFiles({
           page: pg,
           limit: batchSize,
+          include_total: false,
         });
         allRecordings.push(...res.items);
-        if (pg * batchSize >= res.total || res.items.length === 0) {
+        if (!res.has_more || res.items.length === 0) {
           done = true;
         }
         pg++;
@@ -667,6 +668,7 @@ export default function LogbookPage() {
           Receive-only station log. Aggregates all heard callsigns from voice
           recordings, APRS, and FT8/WSPR digital modes.
         </p>
+        {voiceError && <p role="status" className="text-amber-300 text-sm">Recording activity unavailable. Logbook totals may be incomplete.</p>}
       </div>
 
       {/* Summary stats */}

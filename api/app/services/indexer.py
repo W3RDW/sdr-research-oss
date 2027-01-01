@@ -2040,7 +2040,7 @@ def _whisper_confirmed_empty(text_path: str, now: float) -> bool:
     except OSError:
         return False
 
-def _sweep_pending_transcripts(ollama_budget, hamdb_budget, *, recent_voice=False):
+def _sweep_pending_transcripts(ollama_budget, hamdb_budget, *, recent_voice=False, recent_cw=False):
     """
     Query DB for voice/CW recordings with transcript=None and check whether
     their .txt file has since appeared on disk.  This covers the gap where
@@ -2056,12 +2056,14 @@ def _sweep_pending_transcripts(ollama_budget, hamdb_budget, *, recent_voice=Fals
     global _last_pending_sweep_ts
     db = SessionLocal()
     try:
+        recent = recent_voice or recent_cw
+        mode = "cw" if recent_cw else "voice"
         query = db.query(Recording).filter(
-            Recording.mode == "voice" if recent_voice else Recording.mode.in_(["voice", "cw"]),
+            Recording.mode == mode if recent else Recording.mode.in_(["voice", "cw"]),
             Recording.transcript.is_(None),
             Recording.audio_path.isnot(None),
         )
-        if recent_voice:
+        if recent:
             # The share may cache the old WAV mtime after ASR publishes text.
             # Use the mode/timestamp index and check only recent pending clips.
             since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=2)
@@ -2091,7 +2093,7 @@ def _sweep_pending_transcripts(ollama_budget, hamdb_budget, *, recent_voice=Fals
 
             transcript = decoded_text(rec.mode, read_transcript(text_path))
             if not transcript:
-                if recent_voice:
+                if recent:
                     continue  # Only the regular sweep handles expiry and cleanup.
                 if rec.mode == "voice":
                     # Empty / missing WAVs can never be transcribed —
@@ -2159,7 +2161,7 @@ def _sweep_pending_transcripts(ollama_budget, hamdb_budget, *, recent_voice=Fals
         db.rollback()
     finally:
         db.close()
-    if not recent_voice:
+    if not recent_voice and not recent_cw:
         _last_pending_sweep_ts = _time.time()
 
 
@@ -2282,14 +2284,42 @@ def _cleanup_short_recordings():
     finally:
         db.close()
 
+
+def _cw_announcements(directory, sources, now):
+    """Read bounded hints for finalized clips. A missing source requires archive fallback."""
+    names = []
+    healthy = bool(sources)
+    for source in sources:
+        try:
+            with (Path(directory) / f"sdr_heartbeat_{source}.json").open("rb") as stream:
+                beat = json.loads(stream.read(8192))
+            if (not isinstance(beat, dict) or beat.get("capture_id") != source
+                    or not isinstance(beat.get("recent_cw"), list)
+                    or not 0 <= now - float(beat["timestamp"]) <= 60):
+                healthy = False
+                continue
+            for name in reversed(beat["recent_cw"][-96:]):
+                if isinstance(name, str) and re.fullmatch(r"cw_[0-9]{1,10}_[0-9]{10}\.wav", name):
+                    names.append(name)
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            healthy = False
+    return list(dict.fromkeys(names)), healthy
+
+
 class _CWListing:
     """One directory reader and at most one CW indexing batch at a time."""
 
-    def __init__(self, directory):
+    def __init__(self, directory, sources=()):
         self.directory = directory
+        self.sources = sources
         self.task = None
         self.batch = None
-        self.recent = None
+        self.recent = queue.Queue(maxsize=256)
+        self.next_scan = 0.0
+        self.scan_interval = 0
+        self.announced = {}
+        self.hints = None
+        self.next_pending = 0.0
 
     def _read(self):
         started = _time.time()
@@ -2316,6 +2346,9 @@ class _CWListing:
 
     async def poll(self, timeout=0.5):
         if self.task is None:
+            if _time.monotonic() < self.next_scan:
+                return None
+            self.next_scan = _time.monotonic() + self.scan_interval
             self.recent = queue.Queue(maxsize=256)
             self.task = asyncio.create_task(asyncio.to_thread(self._read))
         # Cancelling a future cannot stop a kernel read. Keep it until it
@@ -2325,12 +2358,34 @@ class _CWListing:
             return None
         task, self.task = self.task, None
         try:
-            return task.result()
+            result = task.result()
+            self.recent = queue.Queue(maxsize=256)  # complete listing supersedes streamed names
+            return result
         except FileNotFoundError:
             return None
         except OSError as exc:
             print(f"[cw] Directory read failed ({type(exc).__name__}), will retry", flush=True)
             return None
+
+    async def _new_clips(self):
+        if not self.sources:
+            return []
+        if self.hints is None:
+            self.hints = asyncio.create_task(asyncio.to_thread(
+                _cw_announcements, Path(self.directory).parent.parent / "detections",
+                self.sources, _time.time()))
+        done, _ = await asyncio.wait({self.hints}, timeout=0.25)
+        if not done:
+            return []
+        task, self.hints = self.hints, None
+        names, healthy = task.result()
+        now = _time.monotonic()
+        # A periodic archive pass also picks up receiver restarts and retries.
+        self.scan_interval = 180 if healthy else 0
+        if not healthy:
+            self.next_scan = 0.0
+        self.announced = {k: t for k, t in self.announced.items() if now - t < 60}
+        return [n for n in names if n not in self.announced][:32]
 
     async def index_ready(self, text_dir, ollama_budget, hamdb_budget):
         if self.batch is not None:
@@ -2338,19 +2393,30 @@ class _CWListing:
                 return  # A file read must not block voice or start a second batch.
             batch, self.batch = self.batch, None
             batch.result()
+        announced = await self._new_clips()
         listing = await self.poll()
         partial = listing is None
         if partial:
-            try:
-                started, first = self.recent.get_nowait()
-            except queue.Empty:
-                return
-            names = [first]
+            started = _time.time()
+            names = list(announced)
             while len(names) < 32:
                 try:
-                    names.append(self.recent.get_nowait()[1])
+                    seen_at, name = self.recent.get_nowait()
+                    started = min(started, seen_at)
+                    if name not in names:
+                        names.append(name)
                 except queue.Empty:
                     break
+            if not names:
+                # The worker publishes the transcript after the audio. A slow
+                # lookup must not hold the voice loop or launch duplicate sweeps.
+                if self.sources and _time.monotonic() >= self.next_pending:
+                    self.next_pending = _time.monotonic() + 15
+                    self.batch = asyncio.create_task(asyncio.to_thread(
+                        _sweep_pending_transcripts, {"remaining": 0}, {"remaining": 0},
+                        recent_cw=True))
+                return
+            self.announced.update((n, _time.monotonic()) for n in announced)
             listing = started, names
             # Leave enrichment to the complete pass. Don't spend the voice
             # cycle's model budget in a background task.
@@ -2389,7 +2455,9 @@ async def run_indexer():
     except Exception as _aprs_is_err:
         print(f"[APRS-IS] Failed to start: {_aprs_is_err}")
 
-    cw_listing = _CWListing(os.path.join(settings.audio_base_path, "cw"))
+    cw_sources = [s for s in os.getenv("CW_CAPTURE_IDS", "").split(",")
+                  if re.fullmatch(r"[A-Za-z0-9_-]+", s)]
+    cw_listing = _CWListing(os.path.join(settings.audio_base_path, "cw"), cw_sources)
     gauges_task = None
     next_gauges = 0.0
     while True:
@@ -2516,7 +2584,8 @@ async def run_indexer():
 
             # Sweep for recordings whose Whisper .txt appeared after the WAV
             # fell outside the incremental scan window.
-            if _time.time() - _last_pending_sweep_ts >= _PENDING_SWEEP_INTERVAL:
+            if (_time.time() - _last_pending_sweep_ts >= _PENDING_SWEEP_INTERVAL
+                    and (cw_listing.batch is None or cw_listing.batch.done())):
                 await asyncio.to_thread(
                     _sweep_pending_transcripts, ollama_budget, hamdb_budget
                 )

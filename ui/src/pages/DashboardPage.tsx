@@ -125,6 +125,7 @@ function BandStatusCard({ label, band, health, isLoading, audio, source }: {
   source: string;
 }) {
   const clips = audio?.by_source[source];
+  const attempts = health?.healthy && health.source === "heartbeat" ? health.voice_attempts : undefined;
   const status = isLoading ? "Checking…" : !health ? "Unavailable"
     : !health.healthy ? "Stale or offline" : health.source === "heartbeat" ? "Receiving samples"
       : health.source === "pod" ? "Pod ready" : "Recent file";
@@ -137,6 +138,13 @@ function BandStatusCard({ label, band, health, isLoading, audio, source }: {
       <div className="text-xs text-gray-300">
         {audio ? `Today · ${clips?.voice ?? 0} voice · ${clips?.cw ?? 0} CW${clips?.weather ? ` · ${clips.weather} weather` : ""}` : "Today · —"}
       </div>
+      {attempts && (
+        <div className="text-xs text-gray-400 mt-2">
+          <div>Amateur voice since receiver restart</div>
+          <div>{`${attempts.queued} queued · ${attempts.noise} filtered as noise · ${attempts.short} too short`}</div>
+          {attempts.failed > 0 && <div className="text-amber-300">{attempts.failed} capture failures</div>}
+        </div>
+      )}
       <div className="text-[11px] text-gray-400 mt-1">{band}
         {health?.last_seen_seconds != null && ` · Seen ${relativeTime(health.last_seen_seconds)}`}
       </div>

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { browseFiles } from "../api/client";
+import { RecordingPagination } from "../components/RecordingPagination";
 import { formatDateTime } from "../utils/time";
 
 function formatFrequency(hz: number | null): string {
@@ -44,8 +45,7 @@ export default function HFPage() {
   });
 
   const messages = data?.items ?? [];
-  const total = data?.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const total = data?.total;
 
   return (
     <div>
@@ -56,7 +56,7 @@ export default function HFPage() {
             Aviation HF Datalink decoded via RX888 MkII + dumphfdl
           </p>
         </div>
-        {!isLoading && (
+        {total != null && (
           <div className="text-sm text-gray-400">
             {total.toLocaleString()} frame{total !== 1 ? "s" : ""}
           </div>
@@ -98,7 +98,7 @@ export default function HFPage() {
         </div>
       )}
 
-      {!isLoading && !error && messages.length === 0 && (
+      {!isLoading && !error && page === 1 && messages.length === 0 && (
         <div className="text-center py-16 text-gray-500">
           <p className="text-lg mb-2">No HFDL frames found.</p>
           <p className="text-sm">
@@ -151,30 +151,9 @@ export default function HFPage() {
               </tbody>
             </table>
           </div>
-
-          {totalPages > 1 && (
-            <div className="flex justify-between items-center mt-4 text-sm text-gray-400">
-              <button
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                disabled={page <= 1}
-                className="px-3 py-1 rounded bg-gray-800 disabled:opacity-40 hover:bg-gray-700"
-              >
-                Previous
-              </button>
-              <span>
-                Page {page} of {totalPages} ({total.toLocaleString()} frames)
-              </span>
-              <button
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                disabled={page >= totalPages}
-                className="px-3 py-1 rounded bg-gray-800 disabled:opacity-40 hover:bg-gray-700"
-              >
-                Next
-              </button>
-            </div>
-          )}
         </>
       )}
+      <RecordingPagination page={page} data={data} onPageChange={setPage} />
     </div>
   );
 }

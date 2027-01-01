@@ -494,7 +494,7 @@ def _newest_recording_mtime(min_hz: int | None = None, max_hz: int | None = None
     return newest_mtime
 
 
-def _read_heartbeat_timestamp(band: str) -> float | None:
+def _read_heartbeat(band: str) -> tuple[float, dict | None] | None:
     path = _SDR_HEARTBEAT_FILES.get(band)
     if not path:
         return None
@@ -503,7 +503,15 @@ def _read_heartbeat_timestamp(band: str) -> float | None:
             payload = json.load(f)
         ts = payload.get("timestamp")
         if isinstance(ts, (int, float)):
-            return float(ts)
+            # The heartbeat also contains internal CW file names. Expose
+            # only bounded per-process counters, never the underlying payload.
+            counts = payload.get("voice_attempts")
+            keys = ("queued", "short", "noise", "failed")
+            attempts = None
+            if (payload.get("capture_id") == band and isinstance(counts, dict)
+                    and all(type(counts.get(k)) is int and 0 <= counts[k] < 2**53 for k in keys)):
+                attempts = {k: counts[k] for k in keys}
+            return float(ts), attempts
     except Exception:
         return None
     return None
@@ -623,13 +631,15 @@ def get_sdr_health(band: str | None = None):
     healthy = False
     status = "no_files"
     try:
-        heartbeat_ts = None
+        heartbeat_ts = attempts = None
         if band in band_ranges:
-            heartbeat_ts = _bounded_fs_call(_read_heartbeat_timestamp, band)
+            beat = _bounded_fs_call(_read_heartbeat, band)
+            if beat is not None:
+                heartbeat_ts, attempts = beat
         else:
             heartbeats = [
-                ts for name in band_ranges
-                if (ts := _bounded_fs_call(_read_heartbeat_timestamp, name)) is not None
+                beat[0] for name in band_ranges
+                if (beat := _bounded_fs_call(_read_heartbeat, name)) is not None
             ]
             if heartbeats:
                 heartbeat_ts = max(heartbeats)
@@ -647,6 +657,8 @@ def get_sdr_health(band: str | None = None):
                 "healthy": healthy,
                 "status": status,
             }
+            if attempts is not None:
+                result["voice_attempts"] = attempts
             _SDR_HEALTH_CACHE[cache_key] = (_time.time(), result)
             return result
 

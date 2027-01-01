@@ -341,3 +341,61 @@ def test_single_spike_does_not_turn_a_continuous_carrier_into_morse(capture, tmp
     feed(rec, samples, 1)
     rec.close_if_recording()
     assert not list(tmp_path.glob("*.wav"))
+
+
+def test_cw_announced_only_after_atomic_publication(capture, tmp_path, monkeypatch):
+    dest = str(tmp_path / "share" / "cw")
+    spool = capture.AudioSpool(str(tmp_path / "stage"), [dest], 500000)
+    wav = Path(spool.paths[dest]) / "cw_7030000_1700000000.wav"
+    wav.write_bytes(b"fixture")
+    wav.with_suffix(".capture.json").write_text("{}")
+    replace = os.replace
+
+    def unavailable(src, dst):
+        if str(dst).endswith(".wav"):
+            raise OSError("temporary")
+        replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", unavailable)
+        spool.drain_once(dest)
+    assert not spool.recent_cw
+    spool.drain_once(dest)
+    assert list(spool.recent_cw) == [wav.name]
+    assert (Path(dest) / wav.name).exists()
+
+
+@pytest.mark.parametrize("kind", ["voice", "hiss", "tone", "outside"])
+def test_hiss_above_audio_band_does_not_mask_changing_fm_modulation(capture, tmp_path, kind):
+    channel = 149000000 if kind == "outside" else 146880000
+    rec = capture.SquelchRecorder(channel, 48000, str(tmp_path), rf_gated=True)
+    rec.voice_filter = True
+    t = np.arange(48000) / 48000
+    # Add rising discriminator hiss above 8 kHz. The raw full-band test
+    # alone sees less than 55% in the voice band even when speech is clear.
+    noise = np.random.default_rng(27).normal(0, 0.08, len(t))
+    noise = np.diff(noise, prepend=0)
+    pitch = 700 if kind == "tone" else 700 + (np.arange(len(t)) // 4800 % 4) * 400
+    if kind != "hiss":
+        noise += 0.060 * np.sin(2 * np.pi * t * pitch)
+    for block in np.array_split(noise, 49):
+        feed(rec, block, 1)
+    rec.close_if_recording()
+    assert bool(list(tmp_path.glob("*.wav"))) is (kind == "voice")
+    assert rec.voice_outcomes == {
+        "queued": int(kind == "voice"), "noise": int(kind in ("hiss", "tone")), "short": 0, "failed": 0,
+    }
+    if kind == "voice":
+        meta = json.loads(next(tmp_path.glob("*.capture.json")).read_text())
+        assert meta["weak_fm_candidate"]
+        assert meta["voice_band_fraction"] < 0.03
+
+
+def test_guard_releases_only_sustained_noise(capture, tmp_path):
+    rec = capture.SquelchRecorder(146880000, 48000, str(tmp_path), rf_gated=True)
+    rec.voice_filter = True
+    assert not rec.sustained_fm_noise()
+    feed(rec, np.random.default_rng(7).normal(0, 0.1, 48000 * 7), 1)
+    assert rec.sustained_fm_noise()
+    rec.close_if_recording()
+    assert not rec.sustained_fm_noise()

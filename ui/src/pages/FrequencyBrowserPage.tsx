@@ -114,7 +114,7 @@ function FrequencyBrowserPage() {
     enabled: activeTab === "freqdb",
     queryFn: () => {
       const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
-      return browseFiles({ date_from: since.toISOString().slice(0, 19), limit: 1000 });
+      return browseFiles({ date_from: since.toISOString().slice(0, 19), limit: 500, include_total: false });
     },
     staleTime: 60_000,
   });
@@ -513,6 +513,7 @@ function FrequencyBrowserPage() {
               <input
                 type="checkbox"
                 checked={activeOnly}
+                disabled={!activityQuery.data}
                 onChange={(e) => setActiveOnly(e.target.checked)}
                 className="sr-only peer"
               />
@@ -535,6 +536,10 @@ function FrequencyBrowserPage() {
       </div>
 
       {/* ── Error state ─────────────────────────────────────────────────── */}
+      {activityQuery.error && <p role="status" className="text-sm text-amber-300 mb-4">Recent recording activity unavailable.</p>}
+      {activityQuery.data?.has_more && (
+        <p className="text-sm text-gray-400 mb-4">Activity covers the latest {activityQuery.data.items.length} recordings.</p>
+      )}
       {hasError && (
         <div className="text-red-400 mb-4">
           Failed to load frequency data: {String(labelsQuery.error ?? repeatersQuery.error)}
@@ -630,11 +635,11 @@ function FrequencyBrowserPage() {
             <span>
               Repeaters: {repeatersQuery.data?.items?.length ?? 0}
             </span>
-            <span>
-              Active in 24h: {[...new Set(
+            {activityQuery.data && <span>
+              {activityQuery.data.has_more ? "Active in sample" : "Active in 24h"}: {[...new Set(
                 filtered.filter((f) => getActivity(f.frequency_hz) > 0).map((f) => f.frequency_hz)
               )].length} frequencies
-            </span>
+            </span>}
           </div>
         </>
       )}

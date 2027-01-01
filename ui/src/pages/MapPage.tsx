@@ -208,6 +208,7 @@ function MapPage() {
       const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
       return browseFiles({
         date_from: dayAgo.toISOString().slice(0, 19),
+        include_total: false,
         limit: 500,
         mode: "voice",
       });

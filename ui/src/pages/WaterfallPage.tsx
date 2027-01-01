@@ -570,6 +570,7 @@ function WaterfallPage() {
     data: browseData,
     isLoading,
     isFetching,
+    error,
   } = useQuery({
     queryKey: ["waterfall-data", band, timeRange, dateFrom],
     queryFn: () =>
@@ -577,7 +578,7 @@ function WaterfallPage() {
         frequency_min: bandDef.minHz,
         frequency_max: bandDef.maxHz,
         date_from: dateFrom,
-        limit: 2000,
+        limit: 500,
       }),
     refetchInterval: autoRefresh ? 30_000 : false,
     staleTime: 15_000,
@@ -598,9 +599,9 @@ function WaterfallPage() {
   );
 
   // Activity stats
-  const totalRecordings = browseData?.total ?? recordings.length;
+  const totalRecordings = browseData?.total;
   const signalDensity =
-    hours > 0 ? (totalRecordings / hours).toFixed(1) : "0";
+    totalRecordings != null && hours > 0 ? (totalRecordings / hours).toFixed(1) : "—";
 
   // Cell click handler
   const handleCellClick = useCallback(
@@ -734,6 +735,8 @@ function WaterfallPage() {
                 Loading waterfall data...
               </div>
             </div>
+          ) : error && !browseData ? (
+            <p role="status" className="text-amber-300 text-sm">Recording activity unavailable.</p>
           ) : recordings.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-64 text-gray-500 text-sm">
               <svg
@@ -766,6 +769,7 @@ function WaterfallPage() {
               <div className="mt-3 flex items-center justify-between">
                 <ColorLegend maxCount={grid.maxCount} />
                 <div className="text-[10px] text-gray-600">
+                  {browseData?.has_more && `Showing the latest ${recordings.length} recordings. `}
                   Newest at top. Click a cell to browse recordings.
                 </div>
               </div>
@@ -783,7 +787,7 @@ function WaterfallPage() {
             <div className="space-y-3">
               <div>
                 <div className="text-2xl font-bold text-gray-100">
-                  {totalRecordings.toLocaleString()}
+                  {totalRecordings?.toLocaleString() ?? "—"}
                 </div>
                 <div className="text-xs text-gray-500">
                   Total recordings in range
@@ -797,7 +801,7 @@ function WaterfallPage() {
               </div>
               <div>
                 <div className="text-lg font-semibold text-gray-200">
-                  {grid.maxCount}
+                  {browseData ? grid.maxCount : "—"}
                 </div>
                 <div className="text-xs text-gray-500">
                   Peak count in single cell
@@ -813,7 +817,7 @@ function WaterfallPage() {
             </h2>
             {topFreqs.length === 0 ? (
               <div className="text-gray-600 text-xs">
-                No activity in this range
+                {browseData ? "No activity in this range" : "—"}
               </div>
             ) : (
               <div className="space-y-2">
