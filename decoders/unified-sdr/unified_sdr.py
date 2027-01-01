@@ -32,12 +32,28 @@ def load_scan_plan(directory, capture_id):
     except FileNotFoundError:
         return {}
     allowed = {"SCAN_CENTERS", "SCAN_DURATIONS_SEC", "FM_RECORD_BANDS_HZ",
-               "FFT_INTERVAL", "SLOT_RECYCLE_SEC", "AUTO_SQUELCH_MARGIN_DB"}
+               "FFT_INTERVAL", "SLOT_RECYCLE_SEC", "AUTO_SQUELCH_MARGIN_DB",
+               "DWELL_CENTER_HZ", "PRIORITY_FM_HZ", "SSB_DIALS", "VOICE_FILTER"}
     if not isinstance(plan, dict) or plan.keys() - allowed:
         raise ValueError(f"Invalid scan plan keys for {capture_id}")
     centers = plan.get("SCAN_CENTERS", [])
     if not isinstance(centers, list) or any(type(c) is not int or not 0 < c < 2**32 for c in centers):
         raise ValueError("Scan centers must be integer Hz")
+    dwell = plan.get("DWELL_CENTER_HZ", 1)
+    if type(dwell) is not int or not 0 < dwell < 2**32:
+        raise ValueError("Invalid primary center")
+    if type(plan.get("VOICE_FILTER", False)) is not bool:
+        raise ValueError("VOICE_FILTER must be a boolean")
+    priority = plan.get("PRIORITY_FM_HZ", [])
+    if not isinstance(priority, list) or any(type(f) is not int or f <= 0 for f in priority):
+        raise ValueError("Priority channels must be integer Hz")
+    dials = plan.get("SSB_DIALS", {})
+    if not isinstance(dials, dict):
+        raise ValueError("Expected one SSB dial per center")
+    for center, spec in dials.items():
+        if (not center.isdecimal() or not isinstance(spec, list) or len(spec) != 2
+                or type(spec[0]) is not int or spec[1] not in ("LSB", "USB")):
+            raise ValueError("Expected [dial Hz, LSB or USB]")
     durations = plan.get("SCAN_DURATIONS_SEC", {})
     if not isinstance(durations, dict) or any(
             int(c) not in centers or not 0 < float(t) <= 3600 for c, t in durations.items()):
@@ -64,7 +80,7 @@ RTL_TCP_PORT   = int(_rtl_port_raw.rsplit(":", 1)[-1].strip("/"))
 #   soapy=0,remote=airspy-soapy.sdr-research.svc.cluster.local:55132,driver=airspy
 OSMOSDR_ARGS   = os.getenv("OSMOSDR_ARGS", "")
 SAMPLE_RATE    = int(os.getenv("SAMPLE_RATE", "2400000"))
-DWELL_CENTER   = int(os.getenv("DWELL_CENTER_HZ", "146000000"))
+DWELL_CENTER   = int(scan_setting("DWELL_CENTER_HZ", "146000000"))
 SCAN_CENTERS   = SCAN_PLAN["SCAN_CENTERS"] if "SCAN_CENTERS" in SCAN_PLAN else json.loads(os.getenv("SCAN_CENTERS", "[]"))
 DWELL_SEC      = float(os.getenv("DWELL_SEC", "60"))
 SCAN_SEC       = float(os.getenv("SCAN_SEC", "5"))
@@ -163,6 +179,39 @@ PROCESS_START  = time.time()
 CAPTURE_SOURCE = os.getenv("CAPTURE_SOURCE", CAPTURE_ID)
 CAPTURE_DEVICE_SERIAL = os.getenv("CAPTURE_DEVICE_SERIAL", "")
 FIXED_MONITOR_ENABLED = os.getenv("FIXED_MONITOR_ENABLED", "true").lower() == "true"
+
+
+def priority_channels(center):
+    # Keep complete FM passbands inside the usable span and clear of the LO.
+    return tuple(f for f in SCAN_PLAN.get("PRIORITY_FM_HZ", ())
+                 if 10_000 < abs(f - center) < SAMPLE_RATE * 0.45 - 10_000
+                 and not (FIXED_MONITOR_ENABLED and center == DWELL_CENTER
+                          and abs(f - FIXED_MONITOR_HZ) <= DYN_SLOT_FREQ_TOLERANCE_HZ))
+
+
+def validate_channels():
+    centers = [DWELL_CENTER, *SCAN_CENTERS]
+    for center in centers:
+        channels = priority_channels(center)
+        if len(channels) > NUM_DYN_FM:
+            raise ValueError("Priority channels exceed available FM slots")
+        for i, f in enumerate(channels):
+            if any(abs(f - other) <= DYN_SLOT_FREQ_TOLERANCE_HZ for other in channels[:i]):
+                raise ValueError("Overlapping priority channels")
+    for f in SCAN_PLAN.get("PRIORITY_FM_HZ", ()):
+        if (not in_frequency_ranges(f, FM_RECORD_BANDS) or f in WX_CHANNELS
+                or not any(f in priority_channels(c) for c in centers)):
+            raise ValueError("Priority channel outside enabled FM windows")
+    # Require the entire selected sideband inside an amateur phone allocation.
+    for center, (dial, mode) in SCAN_PLAN.get("SSB_DIALS", {}).items():
+        edge = dial + (3000 if mode == "USB" else -3000)
+        if (int(center) not in centers or not 5000 < abs(dial - int(center)) < SAMPLE_RATE * 0.45 - 5000
+                or not any(lo <= min(dial, edge) and max(dial, edge) <= hi for lo, hi in
+                           ((3_600_000, 4_000_000), (7_125_000, 7_300_000),
+                            (14_150_000, 14_350_000), (18_110_000, 18_168_000),
+                            (21_200_000, 21_450_000), (24_930_000, 24_990_000),
+                            (28_300_000, 29_500_000), (50_100_000, 50_300_000)))):
+            raise ValueError("SSB dial outside amateur phone windows")
 
 
 def remove_stale_parts(directory, suffix, before, attempts=3, delay_sec=0.5):
@@ -397,6 +446,8 @@ class SquelchRecorder(gr.sync_block):
         self.out_dir      = out_dir
         self.is_cw        = is_cw
         self.rf_gated     = rf_gated
+        self.sideband = None
+        self.voice_filter = False
         self.pcm_gain     = FM_PCM_GAIN if rf_gated else 1.0
         self._preroll = deque()
         self._preroll_count = 0
@@ -462,6 +513,15 @@ class SquelchRecorder(gr.sync_block):
         self.current_path = path
         self._preroll_written = 0
         self._envelope = []
+        self._speech_peaks = set()
+        self._filtered = self.voice_filter and not self._sstv and self.freq_hz not in WX_CHANNELS and not (
+            144_370_000 <= self.freq_hz <= 144_410_000 or 145_805_000 <= self.freq_hz <= 145_845_000)
+        if self._filtered:
+            # A short streaming low-pass for audible FM only. Keep quality
+            # decisions on raw demodulation and leave data and alert paths alone.
+            self._history = np.zeros(48, dtype=np.float32)
+            taps = np.sinc(np.arange(-24, 25) * 7200 / self.audio_rate) * np.hamming(49)
+            self._taps = (taps / taps.sum()).astype(np.float32)
         self._remainder = np.empty(0, dtype=np.float32)
         self._tone_frames = 0
         self._voice_frames = 0
@@ -513,6 +573,13 @@ class SquelchRecorder(gr.sync_block):
             voice = power[:, 3:36].sum(axis=1)  # 300–3500 Hz at 100 Hz/bin
             self._fm_frames += len(frames)
             self._voice_frames += int(np.count_nonzero(voice > 0.55 * total))
+            if self.sideband:
+                # Band-limited hiss also lies in the speech band. Require
+                # changing spectral peaks, not a continuous whistle.
+                bins = power[:, 3:31]
+                peaked = bins.max(axis=1) > 0.25 * total
+                self._speech_peaks.update(bins[peaked].argmax(axis=1))
+                self._tone_frames += int(np.count_nonzero(peaked))
             if self._sstv:
                 band = power[:, 11:24].sum(axis=1)
                 self._tone_frames += int(np.count_nonzero(band > 0.7 * total))
@@ -527,11 +594,19 @@ class SquelchRecorder(gr.sync_block):
         if not len(active) or active[-1] - active[0] < 309:
             return False
         interior = levels[active[0] + 5:active[-1] - 4]
-        return bool(interior.min() > 0.7 * interior.max())
+        # A single impulse or slow fade should not make an unkeyed
+        # carrier look like Morse. Preserve even one real 20 ms key-up.
+        typical = np.median(interior)
+        return bool(typical > 0 and interior.min() > 0.35 * typical
+                    and np.percentile(interior, 5) > 0.55 * typical)
 
     def _write_audio(self, samples):
         if self.is_cw and self._cw_guard:
             self._measure_modulation(samples)
+        if self._filtered:
+            data = np.concatenate((self._history, samples))
+            samples = np.convolve(data, self._taps, mode="valid")
+            self._history = data[-48:].copy()
         pcm = (np.clip(samples * self.pcm_gain, -1.0, 1.0) * 32767).astype(np.int16)
         self.wf.writeframes(pcm.tobytes())
         self.samples_written += len(samples)
@@ -555,8 +630,13 @@ class SquelchRecorder(gr.sync_block):
             # A SAME header can arrive without a speech-like interval. Keep
             # RF-gated weather candidates for the dedicated decoder.
             weather = self.rf_gated and self.freq_hz in WX_CHANNELS
-            if self._steady_cw() or (not self.is_cw and not weather and rms_db >= NOISE_DISCARD_RMS_DB
-                                     and self._tone_frames < 50 and not voice_band):
+            no_modulation = (self._filtered and self._fm_frames >= 25
+                             and self._voice_frames < max(3, self._fm_frames * 0.03))
+            unvoiced_ssb = self.sideband and (len(self._speech_peaks) < 3
+                                              or self._tone_frames < max(10, self._fm_frames * 0.15))
+            if (self._steady_cw() or no_modulation or unvoiced_ssb
+                    or (not self.is_cw and not weather and rms_db >= NOISE_DISCARD_RMS_DB
+                        and self._tone_frames < 50 and not voice_band)):
                 try:
                     os.remove(self._tmp_path)
                     print(f"[REC] Discarded noise recording {self.current_path} "
@@ -571,7 +651,8 @@ class SquelchRecorder(gr.sync_block):
                                    "device_serial": CAPTURE_DEVICE_SERIAL,
                                    "frequency_hz": self.freq_hz, "sample_rate": SAMPLE_RATE,
                                    "pcm_gain": self.pcm_gain,
-                                   "sstv_candidate": self._tone_frames >= 50,
+                                   "modulation": self.sideband or ("CW" if self.is_cw else "FM" if self.rf_gated else "AM"),
+                                   "sstv_candidate": self._sstv and self._tone_frames >= 50,
                                    "preroll_seconds": self._preroll_written / self.audio_rate,
                                    "active_seconds": self._nactive / self.audio_rate,
                                    "voice_band_fraction": self._voice_frames / max(1, self._fm_frames),
@@ -600,7 +681,7 @@ class SquelchRecorder(gr.sync_block):
             self._inhibit_until = time.time() + duration_sec
             self._clear_preroll()
 
-    def activate(self, freq_hz, out_dir=None):
+    def activate(self, freq_hz, out_dir=None, settle_sec=0.0):
         """Reconfigure and un-inhibit this recorder for a new frequency."""
         with self._lock:
             if self.state == self.RECORDING:
@@ -611,7 +692,7 @@ class SquelchRecorder(gr.sync_block):
             self.idle_since = time.time()
             if out_dir is not None:
                 self.out_dir = out_dir
-            self._inhibit_until = 0.0
+            self._inhibit_until = time.time() + settle_sec
             self.consecutive_rollovers = 0
 
     def deactivate(self):
@@ -821,6 +902,53 @@ class ChannelFilter(gr.hier_block2):
 # ---------------------------------------------------------------------------
 # Flowgraph
 # ---------------------------------------------------------------------------
+class SidebandMonitor:
+    """One pre-wired, receive-only amateur SSB channel per configured dwell."""
+    def __init__(self, tb):
+        self.rate = 8000
+        # Translate the selected 300–3000 Hz sideband to DC for filtering,
+        # then restore the signed offset before taking the real component.
+        plan = channel_filter_plan(SAMPLE_RATE, self.rate, 1350, 300, 48000)
+        self.noise_gain = plan[-1]
+        self.channel = ChannelFilter(plan, 0, SAMPLE_RATE)
+        self.restore = blocks.rotator_cc(0.0)
+        self.gate = analog.pwr_squelch_cc(-25, 0.004, 4, False)
+        self.rec = SquelchRecorder(0, self.rate, VOICE_DIR, inhibited=True, rf_gated=True)
+        self.rec.pcm_gain = 1.0
+        self.armed = False
+        tb.connect(tb.src, self.channel, self.restore, analog.feedforward_agc_cc(160, 0.6),
+                   blocks.complex_to_real(), (self.rec, 0))
+        tb.connect(self.channel, self.gate, blocks.complex_to_mag_squared(), (self.rec, 1))
+
+    def deactivate(self):
+        self.rec.deactivate()
+        self.armed = False
+
+    def arm(self, center, freqs, frame, normalization):
+        spec = SCAN_PLAN["SSB_DIALS"].get(str(center))
+        if self.armed or not spec:
+            return
+        dial, mode = spec
+        # Nearby bins measure band noise, including HF interference. Exclude
+        # the whole target channel so a net already in progress can open it.
+        delta = np.abs(freqs - dial)
+        neighbors = frame[(delta > 5000) & (delta < 30000)]
+        if len(neighbors) < 16:
+            return
+        noise = float(np.median(neighbors)) / normalization
+        if not math.isfinite(noise) or noise <= 0:
+            return
+        threshold = max(-90, 10 * math.log10(noise * self.noise_gain) + 8)
+        shift = 1650 if mode == "USB" else -1650
+        self.channel.set_center_freq(dial + shift - center)
+        self.restore.set_phase_inc(2 * math.pi * shift / self.rate)
+        self.gate.set_threshold(threshold)
+        self.rec.sideband = mode
+        self.rec.activate(dial, settle_sec=0.1)
+        self.armed = True
+        print(f"[SSB] {mode} dial={dial} threshold={threshold:.1f} dB", flush=True)
+
+
 class CaptureHealth:
     def __init__(self):
         self.started_at = time.monotonic()
@@ -853,6 +981,7 @@ class UnifiedSDR(gr.top_block):
         self._gr_lock = threading.Lock()  # serialise all connect()/disconnect() across threads
         self.current_center_hz = DWELL_CENTER
         self.capture_health = CaptureHealth()
+        validate_channels()
 
         # --- Source ---
         self.src = blocks.null_source(gr.sizeof_gr_complex)
@@ -987,8 +1116,11 @@ class UnifiedSDR(gr.top_block):
                 "freq": None, "assigned_at": None, "idx": i
             })
 
+        for rec in [self.rec_fixed, *(slot["recorder"] for slot in self.dyn_fm)]:
+            rec.voice_filter = SCAN_PLAN.get("VOICE_FILTER", False)
+        self.ssb = SidebandMonitor(self) if SCAN_PLAN.get("SSB_DIALS") else None
         self.all_recorders = (
-            [self.rec_fixed]
+            ([self.ssb.rec] if self.ssb else []) + [self.rec_fixed]
             + [s["recorder"] for s in self.dyn_fm]
             + [s["recorder"] for s in self.dyn_cw]
             + [s["recorder"] for s in self.dyn_acars]
@@ -1001,7 +1133,7 @@ class UnifiedSDR(gr.top_block):
         best = None
         best_age = 0
         for slot in slots:
-            if slot["freq"] is None:
+            if slot["freq"] is None or slot.get("priority"):
                 continue
             rec = slot.get("recorder")
             # Only evict slots that are IDLE (not actively recording)
@@ -1030,6 +1162,7 @@ class UnifiedSDR(gr.top_block):
     def _free_fm_slot(self, slot):
         """Deactivate an FM slot's recorder (no graph changes)."""
         slot["recorder"].deactivate()
+        slot["priority"] = False
         slot["freq"] = None
         slot["assigned_at"] = None
 
@@ -1039,10 +1172,12 @@ class UnifiedSDR(gr.top_block):
         slot["freq"] = None
         slot["assigned_at"] = None
 
-    def _assign_fm_slot(self, freq_hz, noise_floor=None):
+    def _assign_fm_slot(self, freq_hz, noise_floor=None, priority=False):
         """Assign a detected FM frequency to an available dynamic slot."""
         for slot in self.dyn_fm:
             if frequency_matches(slot["freq"], freq_hz, DYN_SLOT_FREQ_TOLERANCE_HZ):
+                if priority and slot["freq"] == freq_hz:
+                    slot["priority"] = True
                 slot["assigned_at"] = time.time()  # refresh
                 return  # already assigned
         # Find a free slot, or evict the oldest idle one
@@ -1058,7 +1193,8 @@ class UnifiedSDR(gr.top_block):
         offset = freq_hz - self.get_center_hz()
         out_dir = route_voice_dir(freq_hz)
         target["xlate"].set_center_freq(offset)
-        target["recorder"].activate(freq_hz, out_dir)
+        target["priority"] = priority
+        target["recorder"].activate(freq_hz, out_dir, settle_sec=0.05)
         target["sq_state"].clear()
         if AUTO_SQUELCH and noise_floor is not None:
             target["sq_state"]["floor"] = noise_floor
@@ -1134,6 +1270,8 @@ class UnifiedSDR(gr.top_block):
 
     def deactivate_all_dynamic(self):
         """Deactivate all dynamic slots (used before retune)."""
+        if self.ssb:
+            self.ssb.deactivate()
         for slot in self.dyn_fm:
             if slot["freq"] is not None:
                 self._free_fm_slot(slot)
@@ -1306,6 +1444,14 @@ class FFTDetector(threading.Thread):
             self.tb.rf_squelch_fixed.set_threshold(threshold)
             self.tb.fixed_sq_state.update(floor=fm_floor, thr=threshold)
 
+        # Pre-arm selected channels before ranking peaks. A continuously
+        # occupied spectrum must not crowd out short calling or net traffic.
+        for channel in priority_channels(center_hz):
+            if not self._is_blocklisted(channel):
+                self.tb._assign_fm_slot(channel, fm_floor, priority=True)
+        if self.tb.ssb:
+            self.tb.ssb.arm(center_hz, freqs, frame, self.tb.fft_window_power * median_ratio)
+
         # Resolve weather broadcasts on the actual channel raster, not an
         # individual modulation sideband. Hold one channel until the next
         # retune to bound storage and transcription work.
@@ -1358,12 +1504,20 @@ class FFTDetector(threading.Thread):
                 channel = fm_recording_frequency(peak_freq, FM_RECORD_BANDS, fm_channels)
                 if channel is None or channel in fm_channels or self._is_blocklisted(channel):
                     continue
-                if abs(channel - self.tb.fixed_freq) <= 15000:
+                if (FIXED_MONITOR_ENABLED and center_hz == DWELL_CENTER
+                        and abs(channel - self.tb.fixed_freq) <= DYN_SLOT_FREQ_TOLERANCE_HZ):
                     continue
                 fm_channels.add(channel)
                 self.tb._assign_fm_slot(channel, fm_floor)
             elif slot_mode == "CW":
-                self.tb._assign_cw_slot(int(round(peak_freq)), cw_floor)
+                # The noise floor on a wide HF sweep can vary substantially
+                # across the passband. Reject broadband humps and avoid seeding
+                # the narrow gate from a distant quiet part of the spectrum.
+                local = power_db[max(0, peak_idx - 48):peak_idx + 49]
+                nearby = float(np.median(local))
+                if peak_power >= nearby + ENERGY_THRESH:
+                    self.tb._assign_cw_slot(int(round(peak_freq)),
+                                            cw_floor + max(0.0, nearby - noise_floor))
 
         self.detections = detections
         self._write_detections()

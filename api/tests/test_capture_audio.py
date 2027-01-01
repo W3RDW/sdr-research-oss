@@ -300,3 +300,44 @@ def test_broadband_noise_and_gate_tail_are_not_voice(capture, tmp_path):
             feed(rec, np.zeros(4800), 0)
         assert rec.state == rec.IDLE
         assert not list(tmp_path.glob("*.wav*"))
+
+
+def test_fm_audio_filters_hiss_after_measuring_raw_modulation(capture, tmp_path):
+    rec = capture.SquelchRecorder(146520000, 48000, str(tmp_path), rf_gated=True)
+    rec.voice_filter = True
+    time_axis = np.arange(48000) / 48000
+    mixed = 0.12 * np.sin(2 * np.pi * 1000 * time_axis) + 0.08 * np.sin(2 * np.pi * 9000 * time_axis)
+    for part in np.array_split(mixed, 67):
+        feed(rec, part, 1)
+    rec.close_if_recording()
+    path = next(tmp_path.glob("*.wav"))
+    with wave.open(str(path)) as f:
+        assert f.getnframes() == 48000
+        power = np.abs(np.fft.rfft(np.frombuffer(f.readframes(48000), dtype="<i2")))
+    assert power[1000] > 100 * power[9000]
+    meta = json.loads(path.with_suffix(".capture.json").read_text())
+    assert meta["unscaled_active_rms_db"] == pytest.approx(10 * math.log10(np.mean(mixed**2)), abs=0.001)
+
+
+@pytest.mark.parametrize("hz,keep", [(146520000, False), (144390000, True),
+                                     (144500000, True), (145825000, True), (162550000, True)])
+def test_fm_filter_rejects_quiet_static_but_bypasses_data_and_alerts(capture, tmp_path, hz, keep):
+    rec = capture.SquelchRecorder(hz, 48000, str(tmp_path), rf_gated=True)
+    rec.voice_filter = True
+    samples = np.random.default_rng(10).normal(0, 0.09, 48000).astype(np.float32)
+    feed(rec, samples, 1)
+    rec.close_if_recording()
+    assert bool(list(tmp_path.glob("*.wav"))) == keep
+    if keep:
+        with wave.open(str(next(tmp_path.glob("*.wav")))) as f:
+            pcm = np.frombuffer(f.readframes(48000), dtype="<i2")
+        assert np.max(abs(pcm / 32767 - samples * rec.pcm_gain)) < 0.00004
+
+
+def test_single_spike_does_not_turn_a_continuous_carrier_into_morse(capture, tmp_path):
+    rec = capture.SquelchRecorder(7030000, 8000, str(tmp_path), is_cw=True)
+    samples = np.full(32000, 0.08)
+    samples[8000:8080] = 0.25
+    feed(rec, samples, 1)
+    rec.close_if_recording()
+    assert not list(tmp_path.glob("*.wav"))
