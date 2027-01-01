@@ -1,0 +1,78 @@
+{
+ "captures": [
+  {
+   "capture_id": "hf-rtl",
+   "center_freq_hz": 28650000,
+   "sample_rate": 2400000,
+   "noise_floor_db": null,
+   "timestamp": 1798781374.6461203,
+   "age_seconds": 0.5,
+   "stale": false,
+   "detections": [
+    {
+     "frequency_hz": 28004003.90625,
+     "power_db": 16.637094518968446,
+     "bandwidth_hz": 439.453125,
+     "mode": "CW",
+     "recording": false
+    },
+    {
+     "frequency_hz": 28058496.09375,
+     "power_db": 15.178224214655858,
+     "bandwidth_hz": 146.484375,
+     "mode": "CW",
+     "recording": false
+    },
+    {
+     "frequency_hz": 28061279.296875,
+     "power_db": 18.942311740343996,
+     "bandwidth_hz": 439.453125,
+     "mode": "CW",
+     "recording": false
+    }
+   ]
+  },
+  {
+   "capture_id": "70cm",
+   "center_freq_hz": 445507500,
+   "sample_rate": 2400000,
+   "noise_floor_db": null,
+   "timestamp": 1798781374.2755086,
+   "age_seconds": 0.9,
+   "stale": false,
+   "detections": []
+  },
+  {
+   "capture_id": "2m",
+   "center_freq_hz": 146000000,
+   "sample_rate": 6000000,
+   "noise_floor_db": null,
+   "timestamp": 1798781374.175614,
+   "age_seconds": 1.0,
+   "stale": false,
+   "detections": [
+    {
+     "frequency_hz": 144185241.69921875,
+     "power_db": 2.443678424004722,
+     "bandwidth_hz": 366.2109375,
+     "mode": "CW",
+     "recording": false
+    },
+    {
+     "frequency_hz": 144189453.125,
+     "power_db": 4.067539601511814,
+     "bandwidth_hz": 549.31640625,
+     "mode": "CW",
+     "recording": false
+    },
+    {
+     "frequency_hz": 144190917.96875,
+     "power_db": 9.121909832446795,
+     "bandwidth_hz": 732.421875,
+     "mode": "CW",
+     "recording": false
+    }
+   ]
+  }
+ ]
+}

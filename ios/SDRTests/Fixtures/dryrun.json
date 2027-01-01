@@ -1,0 +1,26 @@
+{
+ "rules": {
+  "keywords": [
+   "emergency"
+  ],
+  "callsigns": [
+   "Q0AAA",
+   "Q0AAB"
+  ]
+ },
+ "matches": [
+  {
+   "id": 5216978,
+   "filename": "aprs-is_Q0AAC-8_1798781446.txt",
+   "mode": "aprs",
+   "frequency_hz": 144390000.0,
+   "frequency_label": "APRS 2m",
+   "timestamp": "2027-01-01T05:30:46.306463",
+   "transcript_excerpt": "Sample text",
+   "matched_rules": [
+    "callsign:Q0AAC"
+   ]
+  }
+ ],
+ "total": 1
+}

@@ -1,0 +1,8 @@
+{
+ "source": "heartbeat",
+ "band": "all",
+ "last_seen_seconds": 3,
+ "last_seen_at": "2027-01-01T05:29:29.735203",
+ "healthy": true,
+ "status": "ok"
+}

@@ -1,0 +1,102 @@
+{
+ "day": 1,
+ "layer": "cat",
+ "geojson": {
+  "type": "FeatureCollection",
+  "features": [
+   {
+    "type": "Feature",
+    "geometry": {
+     "type": "MultiPolygon",
+     "coordinates": [
+      [
+       [
+        [
+         -117.65037546933667,
+         32.474806007509386
+        ],
+        [
+         -117.738,
+         32.531
+        ],
+        [
+         -117.746,
+         32.694
+        ],
+        [
+         -117.791,
+         32.911
+        ],
+        [
+         -117.986,
+         33.048
+        ]
+       ]
+      ]
+     ]
+    },
+    "properties": {
+     "DN": 2,
+     "VALID": "202701010100",
+     "EXPIRE": "202701011200",
+     "ISSUE": "202701010044",
+     "VALID_ISO": "2027-01-01T01:00:00+00:00",
+     "EXPIRE_ISO": "2027-01-01T12:00:00+00:00",
+     "ISSUE_ISO": "2027-01-01T00:44:00+00:00",
+     "FORECASTER": "Broyles",
+     "LABEL": "TSTM",
+     "LABEL2": "General Thunderstorms Risk",
+     "stroke": "#55BB55",
+     "fill": "#C1E9C1"
+    }
+   },
+   {
+    "type": "Feature",
+    "geometry": {
+     "type": "MultiPolygon",
+     "coordinates": [
+      [
+       [
+        [
+         -117.81148666053357,
+         32.92539319227231
+        ],
+        [
+         -117.986,
+         33.048
+        ],
+        [
+         -118.158,
+         33.192
+        ],
+        [
+         -118.623,
+         32.995
+        ],
+        [
+         -118.739,
+         33.157
+        ]
+       ]
+      ]
+     ]
+    },
+    "properties": {
+     "DN": 3,
+     "VALID": "202701010100",
+     "EXPIRE": "202701011200",
+     "ISSUE": "202701010044",
+     "VALID_ISO": "2027-01-01T01:00:00+00:00",
+     "EXPIRE_ISO": "2027-01-01T12:00:00+00:00",
+     "ISSUE_ISO": "2027-01-01T00:44:00+00:00",
+     "FORECASTER": "Broyles",
+     "LABEL": "MRGL",
+     "LABEL2": "Marginal Risk",
+     "stroke": "#005500",
+     "fill": "#66A366"
+    }
+   }
+  ]
+ },
+ "fetched_at": "2027-01-01T05:29:36.642358Z"
+}

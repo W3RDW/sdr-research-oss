@@ -1,0 +1,13 @@
+{
+ "enabled": true,
+ "blocked": false,
+ "blocked_at": null,
+ "block_http_status": null,
+ "block_error_code": null,
+ "backoff_until": null,
+ "consecutive_rate_limits": 0,
+ "last_attempt_at": "2027-01-01T02:30:36.613182",
+ "last_success_at": "2027-01-01T02:30:38.594698",
+ "last_error": null,
+ "manual_sync_blocked_reason": null
+}

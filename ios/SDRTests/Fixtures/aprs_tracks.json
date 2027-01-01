@@ -1,0 +1,74 @@
+{
+ "tracks": [
+  {
+   "callsign": "Q0ABA-10",
+   "positions": [
+    {
+     "source": "aprs-is",
+     "lat": 38.5,
+     "lon": -98.5,
+     "timestamp": "2026-12-31T22:59:13.264538"
+    },
+    {
+     "source": "aprs-is",
+     "lat": 38.5,
+     "lon": -98.5,
+     "timestamp": "2026-12-31T23:09:14.117256"
+    },
+    {
+     "source": "aprs-is",
+     "lat": 38.5,
+     "lon": -98.5,
+     "timestamp": "2026-12-31T23:19:14.475884"
+    }
+   ]
+  },
+  {
+   "callsign": "Q0AAG-5",
+   "positions": [
+    {
+     "source": "aprs-is",
+     "lat": 38.5,
+     "lon": -98.5,
+     "timestamp": "2026-12-31T22:59:17.748113"
+    },
+    {
+     "source": "aprs-is",
+     "lat": 38.5,
+     "lon": -98.5,
+     "timestamp": "2026-12-31T23:03:16.133594"
+    },
+    {
+     "source": "aprs-is",
+     "lat": 38.5,
+     "lon": -98.5,
+     "timestamp": "2026-12-31T23:05:52.131622"
+    }
+   ]
+  },
+  {
+   "callsign": "Q0AAH",
+   "positions": [
+    {
+     "source": "aprs-is",
+     "lat": 38.5,
+     "lon": -98.5,
+     "timestamp": "2026-12-31T22:59:17.990764"
+    },
+    {
+     "source": "aprs-is",
+     "lat": 38.5,
+     "lon": -98.5,
+     "timestamp": "2026-12-31T23:04:18.151318"
+    },
+    {
+     "source": "aprs-is",
+     "lat": 38.5,
+     "lon": -98.5,
+     "timestamp": "2026-12-31T23:04:20.400082"
+    }
+   ]
+  }
+ ],
+ "hours": 24
+}

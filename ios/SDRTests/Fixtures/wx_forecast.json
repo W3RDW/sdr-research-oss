@@ -1,0 +1,62 @@
+{
+ "lat": 38.5,
+ "lon": -98.5,
+ "office": "XXX",
+ "grid_x": 40,
+ "grid_y": 40,
+ "city": "Sampletown",
+ "state": "KS",
+ "updated": null,
+ "hourly": false,
+ "periods": [
+  {
+   "name": "Overnight",
+   "start": "2027-01-01T00:00:00-05:00",
+   "end": "2027-01-01T06:00:00-05:00",
+   "is_daytime": false,
+   "temp": 30,
+   "temp_unit": "F",
+   "wind_speed": "3 mph",
+   "wind_dir": "S",
+   "icon": "https://api.weather.gov/icons/land/night/bkn?size=medium",
+   "short_forecast": "Mostly Cloudy",
+   "detailed_forecast": "Mostly cloudy, with a low around 30. South wind around 3 mph.",
+   "precip_chance": 0,
+   "humidity": null,
+   "dewpoint_c": null
+  },
+  {
+   "name": "New Year's Day",
+   "start": "2027-01-01T06:00:00-05:00",
+   "end": "2027-01-01T18:00:00-05:00",
+   "is_daytime": true,
+   "temp": 46,
+   "temp_unit": "F",
+   "wind_speed": "3 to 7 mph",
+   "wind_dir": "SW",
+   "icon": "https://api.weather.gov/icons/land/day/bkn?size=medium",
+   "short_forecast": "Mostly Cloudy",
+   "detailed_forecast": "Mostly cloudy, with a high near 46. Southwest wind 3 to 7 mph.",
+   "precip_chance": 2,
+   "humidity": null,
+   "dewpoint_c": null
+  },
+  {
+   "name": "Friday Night",
+   "start": "2027-01-01T18:00:00-05:00",
+   "end": "2027-01-02T06:00:00-05:00",
+   "is_daytime": false,
+   "temp": 33,
+   "temp_unit": "F",
+   "wind_speed": "1 to 6 mph",
+   "wind_dir": "NW",
+   "icon": "https://api.weather.gov/icons/land/night/bkn?size=medium",
+   "short_forecast": "Mostly Cloudy",
+   "detailed_forecast": "Mostly cloudy, with a low around 33. Northwest wind 1 to 6 mph.",
+   "precip_chance": 2,
+   "humidity": null,
+   "dewpoint_c": null
+  }
+ ],
+ "fetched_at": "2027-01-01T05:29:37.120760Z"
+}

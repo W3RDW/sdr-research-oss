@@ -1,0 +1,17 @@
+{
+ "total": 1,
+ "items": [
+  {
+   "id": 1,
+   "timestamp": "2026-03-31T02:41:50.256725",
+   "recording_id": null,
+   "filename": "aprs-is_Q0AAC-8_1774924910.txt",
+   "frequency_hz": 144390000.0,
+   "frequency_label": null,
+   "transcript_excerpt": "Sample text",
+   "matched": [
+    "callsign:Q0AAC"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,59 @@
+{
+ "solar_flux_index": null,
+ "k_index": null,
+ "k_index_forecast": [],
+ "bz": null,
+ "bt": null,
+ "hf_conditions": {
+  "80m-40m": "Unknown",
+  "30m-20m": "Unknown",
+  "17m-10m": "Unknown"
+ },
+ "fetched_at": "2027-01-01T05:29:32.870437+00:00",
+ "cached": false,
+ "band_conditions": {
+  "bands": {
+   "80m-40m": {
+    "day": "Fair",
+    "night": "Good"
+   },
+   "30m-20m": {
+    "day": "Good",
+    "night": "Good"
+   },
+   "17m-15m": {
+    "day": "Fair",
+    "night": "Fair"
+   },
+   "12m-10m": {
+    "day": "Poor",
+    "night": "Poor"
+   }
+  },
+  "vhf": {
+   "vhf-aurora": {
+    "northern_hemi": "Band Closed"
+   },
+   "E-Skip": {
+    "europe": "Band Closed",
+    "north_america": "Band Closed",
+    "europe_6m": "Band Closed",
+    "europe_4m": "Band Closed"
+   }
+  },
+  "a_index": "16",
+  "sunspots": "74",
+  "xray": "B6.7",
+  "signal_noise": "S1-S2",
+  "geomag_field": "QUIET",
+  "aurora": "5",
+  "muf": "NoRpt"
+ },
+ "imagery": {
+  "muf_map": "https://prop.kc2g.com/renders/current/mufd-normal-now.svg",
+  "fof2_map": "https://prop.kc2g.com/renders/current/fof2-normal-now.svg",
+  "sdo_304": "https://sdo.gsfc.nasa.gov/assets/img/latest/latest_512_0304.jpg",
+  "sdo_hmi": "https://sdo.gsfc.nasa.gov/assets/img/latest/latest_512_HMIIC.jpg",
+  "drap": "https://services.swpc.noaa.gov/images/animations/d-rap/global/d-rap/latest.png"
+ }
+}

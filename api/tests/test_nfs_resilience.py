@@ -164,8 +164,9 @@ def test_voice_scan_treats_missing_directory_as_empty_without_retrying(tmp_path)
 def test_staging_does_not_compete_with_publication_for_shared_directory_locks(tmp_path):
     cleanup = Mock()
     status = tmp_path / "detections"
-    scope = _load(CAPTURE, "clean_up_after_crash", os=os, AUDIO_SPOOL=object(), DET_DIR=status,
-                  remove_stale_parts=cleanup)
+    scope = _load(CAPTURE, "share_detections_dir", "clean_up_after_crash", os=os, AUDIO_SPOOL=object(),
+                  DET_DIR=status, remove_stale_parts=cleanup)
     scope["clean_up_after_crash"]()
     assert status.is_dir()
+    assert status.stat().st_mode & 0o7777 == 0o1777  # the API writes sat_windows.json as another user
     cleanup.assert_not_called()

@@ -1,0 +1,658 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		04C17EDCF75A582C9A32802E /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9193F128AE8132A7D71AFD99 /* RootView.swift */; };
+		11F6D0F33F776392BE0C40F3 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A6EE0EECC99CB489BDD64BB4 /* Assets.xcassets */; };
+		16B6F9560E88E0C0FC324D0E /* SpectrumView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F181468D80E856D41F2D72D9 /* SpectrumView.swift */; };
+		20FCF3FA127FF25722C54DB4 /* RecordingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5819A825F3D98AAC30D6281F /* RecordingView.swift */; };
+		26E00E377896979485880D9A /* RecordingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F52917484F4B4CD9ED3BC3A /* RecordingsView.swift */; };
+		36F07556CD9E134A71E281E6 /* Common.swift in Sources */ = {isa = PBXBuildFile; fileRef = A19E5472330FA7C8B4BF6AB0 /* Common.swift */; };
+		41E0B152736A926A3C3E5FEE /* RadioViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37EDAB537177B9EFC40881AD /* RadioViews.swift */; };
+		44449BF136F4641D5851B936 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F556F6BDCB192E032AF292C /* AppModel.swift */; };
+		4F505EEE848DE586F277C53A /* SDRTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4B72E116968A6031FC6ED40 /* SDRTests.swift */; };
+		5461AC7372DB5BB3DB8509AB /* Live.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2AA19C68898C35C875F7F8F /* Live.swift */; };
+		56FEF4721D498582C3A419BE /* Format.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC1938395D2A7D8C8703B078 /* Format.swift */; };
+		5DF3E692050E92FD093F53EE /* MapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAC877E3E0DBE87E891E2F3B /* MapView.swift */; };
+		745C1D0290771D2FE84BB9AB /* SDRUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 093DD06EC8D28AD4DBC3CE8B /* SDRUITests.swift */; };
+		77E5FDE01F066E41A581262D /* MoreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53FB86E5A4D156C9720E83A3 /* MoreView.swift */; };
+		8C427CC148B85A73AE429E2D /* SDRApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7041308C323F9E93D86454D /* SDRApp.swift */; };
+		8CA99B0DC4C59E24A7B709BC /* LiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24A8E39EEA75700726FB10CF /* LiveView.swift */; };
+		948276FA50E6740EB410DBDD /* FrequencyViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41E6C1777E75B657A3DFA445 /* FrequencyViews.swift */; };
+		97C199B011720EE19706F88D /* StationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D9C4882B9911E5EF1544512 /* StationView.swift */; };
+		A57A245FA4F5355785ACC6D2 /* WeatherView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23BAE71E88B215F190B64203 /* WeatherView.swift */; };
+		B2FF873D6F1CA574C2EF2917 /* Player.swift in Sources */ = {isa = PBXBuildFile; fileRef = 298954BD2F2257BE4C531B00 /* Player.swift */; };
+		B717FB996519D7098A9B2E90 /* BandPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBF06DE118765E734A253165 /* BandPlan.swift */; };
+		C85A1EF646F9897B7357ABEB /* APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68EAD9F2EC4A6BFF9C3BE959 /* APIClient.swift */; };
+		CC306E287D2BCF04B9F52777 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 316CA11693C056DA5872F0AE /* Models.swift */; };
+		CFC3F21E432F8FDA270C54B2 /* AlertWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7B19EB5735806E60A5CA724 /* AlertWatcher.swift */; };
+		DF3831B2454A0B5000960E94 /* Orbit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9872CCE901E17F8AB130C456 /* Orbit.swift */; };
+		F732D5441F1F97BC41891221 /* Fixtures in Resources */ = {isa = PBXBuildFile; fileRef = 4C81DD66184C0C9CB913B255 /* Fixtures */; };
+		F880BD19AFE4C1ACD15292FB /* PlayerBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61E66DA0D92B8EF4E41D3956 /* PlayerBar.swift */; };
+		FA9316E2FDF84B5407D98159 /* Server.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22015B851D7C25D891D4B71B /* Server.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		11AAED83C873B72F5B250EEB /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 88CEB0402DCFB9858C32639B /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F49D1D5DC78E34A1ABCD3E79;
+			remoteInfo = SDR;
+		};
+		5A3A85332387762F9B337CAD /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 88CEB0402DCFB9858C32639B /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F49D1D5DC78E34A1ABCD3E79;
+			remoteInfo = SDR;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		093DD06EC8D28AD4DBC3CE8B /* SDRUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SDRUITests.swift; sourceTree = "<group>"; };
+		1B49630D95BD5708D4DAF703 /* SDR.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = SDR.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		22015B851D7C25D891D4B71B /* Server.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Server.swift; sourceTree = "<group>"; };
+		235900C7F380FC98150B73E9 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = "<group>"; };
+		23BAE71E88B215F190B64203 /* WeatherView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherView.swift; sourceTree = "<group>"; };
+		24A8E39EEA75700726FB10CF /* LiveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveView.swift; sourceTree = "<group>"; };
+		298954BD2F2257BE4C531B00 /* Player.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Player.swift; sourceTree = "<group>"; };
+		316CA11693C056DA5872F0AE /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		37EDAB537177B9EFC40881AD /* RadioViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RadioViews.swift; sourceTree = "<group>"; };
+		41E6C1777E75B657A3DFA445 /* FrequencyViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrequencyViews.swift; sourceTree = "<group>"; };
+		4C81DD66184C0C9CB913B255 /* Fixtures */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Fixtures; path = SDRTests/Fixtures; sourceTree = SOURCE_ROOT; };
+		4F556F6BDCB192E032AF292C /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		53FB86E5A4D156C9720E83A3 /* MoreView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoreView.swift; sourceTree = "<group>"; };
+		5819A825F3D98AAC30D6281F /* RecordingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingView.swift; sourceTree = "<group>"; };
+		61E66DA0D92B8EF4E41D3956 /* PlayerBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerBar.swift; sourceTree = "<group>"; };
+		68EAD9F2EC4A6BFF9C3BE959 /* APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIClient.swift; sourceTree = "<group>"; };
+		7D9C4882B9911E5EF1544512 /* StationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StationView.swift; sourceTree = "<group>"; };
+		7F52917484F4B4CD9ED3BC3A /* RecordingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingsView.swift; sourceTree = "<group>"; };
+		8643E2BC8E776A7897B9F46F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		9193F128AE8132A7D71AFD99 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		9872CCE901E17F8AB130C456 /* Orbit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Orbit.swift; sourceTree = "<group>"; };
+		A19E5472330FA7C8B4BF6AB0 /* Common.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Common.swift; sourceTree = "<group>"; };
+		A6EE0EECC99CB489BDD64BB4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B91C679FE2472B229AE7474F /* SDRUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = SDRUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B98043AF6E936D6FC2ACFA7F /* SDRTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = SDRTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		BAC877E3E0DBE87E891E2F3B /* MapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapView.swift; sourceTree = "<group>"; };
+		BC1938395D2A7D8C8703B078 /* Format.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Format.swift; sourceTree = "<group>"; };
+		D2AA19C68898C35C875F7F8F /* Live.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Live.swift; sourceTree = "<group>"; };
+		D4B72E116968A6031FC6ED40 /* SDRTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SDRTests.swift; sourceTree = "<group>"; };
+		D7041308C323F9E93D86454D /* SDRApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SDRApp.swift; sourceTree = "<group>"; };
+		EBF06DE118765E734A253165 /* BandPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BandPlan.swift; sourceTree = "<group>"; };
+		F181468D80E856D41F2D72D9 /* SpectrumView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpectrumView.swift; sourceTree = "<group>"; };
+		F7B19EB5735806E60A5CA724 /* AlertWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertWatcher.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		095E4EF27323A9E36A1152B2 /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				F7B19EB5735806E60A5CA724 /* AlertWatcher.swift */,
+				68EAD9F2EC4A6BFF9C3BE959 /* APIClient.swift */,
+				4F556F6BDCB192E032AF292C /* AppModel.swift */,
+				EBF06DE118765E734A253165 /* BandPlan.swift */,
+				BC1938395D2A7D8C8703B078 /* Format.swift */,
+				D2AA19C68898C35C875F7F8F /* Live.swift */,
+				316CA11693C056DA5872F0AE /* Models.swift */,
+				9872CCE901E17F8AB130C456 /* Orbit.swift */,
+				298954BD2F2257BE4C531B00 /* Player.swift */,
+				22015B851D7C25D891D4B71B /* Server.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		1DF13ED72DDF9645DE36EF66 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				D7041308C323F9E93D86454D /* SDRApp.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		47B776CECED75D90DA82658B /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				A19E5472330FA7C8B4BF6AB0 /* Common.swift */,
+				41E6C1777E75B657A3DFA445 /* FrequencyViews.swift */,
+				24A8E39EEA75700726FB10CF /* LiveView.swift */,
+				BAC877E3E0DBE87E891E2F3B /* MapView.swift */,
+				53FB86E5A4D156C9720E83A3 /* MoreView.swift */,
+				61E66DA0D92B8EF4E41D3956 /* PlayerBar.swift */,
+				37EDAB537177B9EFC40881AD /* RadioViews.swift */,
+				7F52917484F4B4CD9ED3BC3A /* RecordingsView.swift */,
+				5819A825F3D98AAC30D6281F /* RecordingView.swift */,
+				9193F128AE8132A7D71AFD99 /* RootView.swift */,
+				F181468D80E856D41F2D72D9 /* SpectrumView.swift */,
+				7D9C4882B9911E5EF1544512 /* StationView.swift */,
+				23BAE71E88B215F190B64203 /* WeatherView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		50173829FD742835BB53EFD2 /* SDRTests */ = {
+			isa = PBXGroup;
+			children = (
+				4C81DD66184C0C9CB913B255 /* Fixtures */,
+				D4B72E116968A6031FC6ED40 /* SDRTests.swift */,
+			);
+			path = SDRTests;
+			sourceTree = "<group>";
+		};
+		7E105305137EB70AE6B37E0B = {
+			isa = PBXGroup;
+			children = (
+				917CCBA2E0079E6DF24BCA81 /* Config */,
+				990FE58F8FDBC228B5DE0E0B /* SDR */,
+				50173829FD742835BB53EFD2 /* SDRTests */,
+				AD0159BA291D85EA60F67774 /* SDRUITests */,
+				E28173EB8694622C6B9D632C /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		917CCBA2E0079E6DF24BCA81 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				235900C7F380FC98150B73E9 /* App.xcconfig */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		990FE58F8FDBC228B5DE0E0B /* SDR */ = {
+			isa = PBXGroup;
+			children = (
+				A6EE0EECC99CB489BDD64BB4 /* Assets.xcassets */,
+				8643E2BC8E776A7897B9F46F /* Info.plist */,
+				1DF13ED72DDF9645DE36EF66 /* App */,
+				095E4EF27323A9E36A1152B2 /* Core */,
+				47B776CECED75D90DA82658B /* Views */,
+			);
+			path = SDR;
+			sourceTree = "<group>";
+		};
+		AD0159BA291D85EA60F67774 /* SDRUITests */ = {
+			isa = PBXGroup;
+			children = (
+				093DD06EC8D28AD4DBC3CE8B /* SDRUITests.swift */,
+			);
+			path = SDRUITests;
+			sourceTree = "<group>";
+		};
+		E28173EB8694622C6B9D632C /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				1B49630D95BD5708D4DAF703 /* SDR.app */,
+				B98043AF6E936D6FC2ACFA7F /* SDRTests.xctest */,
+				B91C679FE2472B229AE7474F /* SDRUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		582EC4C4CFDB8E885A5CAC91 /* SDRTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C957B0E0FB094CD1A8A54D67 /* Build configuration list for PBXNativeTarget "SDRTests" */;
+			buildPhases = (
+				9531C0A89BBA6241384B336A /* Sources */,
+				EBF1590579B2A93394F717CA /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A6F5382A808D793E5823280C /* PBXTargetDependency */,
+			);
+			name = SDRTests;
+			packageProductDependencies = (
+			);
+			productName = SDRTests;
+			productReference = B98043AF6E936D6FC2ACFA7F /* SDRTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		819F8AD3C6A0FEB71A29BA10 /* SDRUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 710512A98147DAF38EB329A6 /* Build configuration list for PBXNativeTarget "SDRUITests" */;
+			buildPhases = (
+				B45146963211E9073CFC1B96 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				4E4135901C588507BC3005F3 /* PBXTargetDependency */,
+			);
+			name = SDRUITests;
+			packageProductDependencies = (
+			);
+			productName = SDRUITests;
+			productReference = B91C679FE2472B229AE7474F /* SDRUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		F49D1D5DC78E34A1ABCD3E79 /* SDR */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AF9CFEE583A6637DFB8305D3 /* Build configuration list for PBXNativeTarget "SDR" */;
+			buildPhases = (
+				7E1416D4AFEF7DCB97C4B029 /* Sources */,
+				2013164D31DD58E0EDDAD7D5 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = SDR;
+			packageProductDependencies = (
+			);
+			productName = SDR;
+			productReference = 1B49630D95BD5708D4DAF703 /* SDR.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		88CEB0402DCFB9858C32639B /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					582EC4C4CFDB8E885A5CAC91 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+					819F8AD3C6A0FEB71A29BA10 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+						TestTargetID = F49D1D5DC78E34A1ABCD3E79;
+					};
+					F49D1D5DC78E34A1ABCD3E79 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 8E768153F1E7388080C602ED /* Build configuration list for PBXProject "SDR" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 7E105305137EB70AE6B37E0B;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = E28173EB8694622C6B9D632C /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F49D1D5DC78E34A1ABCD3E79 /* SDR */,
+				582EC4C4CFDB8E885A5CAC91 /* SDRTests */,
+				819F8AD3C6A0FEB71A29BA10 /* SDRUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		2013164D31DD58E0EDDAD7D5 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				11F6D0F33F776392BE0C40F3 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		EBF1590579B2A93394F717CA /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F732D5441F1F97BC41891221 /* Fixtures in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		7E1416D4AFEF7DCB97C4B029 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C85A1EF646F9897B7357ABEB /* APIClient.swift in Sources */,
+				CFC3F21E432F8FDA270C54B2 /* AlertWatcher.swift in Sources */,
+				44449BF136F4641D5851B936 /* AppModel.swift in Sources */,
+				B717FB996519D7098A9B2E90 /* BandPlan.swift in Sources */,
+				36F07556CD9E134A71E281E6 /* Common.swift in Sources */,
+				56FEF4721D498582C3A419BE /* Format.swift in Sources */,
+				948276FA50E6740EB410DBDD /* FrequencyViews.swift in Sources */,
+				5461AC7372DB5BB3DB8509AB /* Live.swift in Sources */,
+				8CA99B0DC4C59E24A7B709BC /* LiveView.swift in Sources */,
+				5DF3E692050E92FD093F53EE /* MapView.swift in Sources */,
+				CC306E287D2BCF04B9F52777 /* Models.swift in Sources */,
+				77E5FDE01F066E41A581262D /* MoreView.swift in Sources */,
+				DF3831B2454A0B5000960E94 /* Orbit.swift in Sources */,
+				B2FF873D6F1CA574C2EF2917 /* Player.swift in Sources */,
+				F880BD19AFE4C1ACD15292FB /* PlayerBar.swift in Sources */,
+				41E0B152736A926A3C3E5FEE /* RadioViews.swift in Sources */,
+				20FCF3FA127FF25722C54DB4 /* RecordingView.swift in Sources */,
+				26E00E377896979485880D9A /* RecordingsView.swift in Sources */,
+				04C17EDCF75A582C9A32802E /* RootView.swift in Sources */,
+				8C427CC148B85A73AE429E2D /* SDRApp.swift in Sources */,
+				FA9316E2FDF84B5407D98159 /* Server.swift in Sources */,
+				16B6F9560E88E0C0FC324D0E /* SpectrumView.swift in Sources */,
+				97C199B011720EE19706F88D /* StationView.swift in Sources */,
+				A57A245FA4F5355785ACC6D2 /* WeatherView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9531C0A89BBA6241384B336A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4F505EEE848DE586F277C53A /* SDRTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B45146963211E9073CFC1B96 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				745C1D0290771D2FE84BB9AB /* SDRUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		4E4135901C588507BC3005F3 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F49D1D5DC78E34A1ABCD3E79 /* SDR */;
+			targetProxy = 5A3A85332387762F9B337CAD /* PBXContainerItemProxy */;
+		};
+		A6F5382A808D793E5823280C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F49D1D5DC78E34A1ABCD3E79 /* SDR */;
+			targetProxy = 11AAED83C873B72F5B250EEB /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		138FC114F2DC450B3A7BC35C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.example.SDRUITests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = SDR;
+			};
+			name = Release;
+		};
+		316B896197C2AA73A45AEF32 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 235900C7F380FC98150B73E9 /* App.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		5C2F50CC6C107DBC7761716C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.example.SDRTests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SDR.app/SDR";
+			};
+			name = Release;
+		};
+		7E68E58B3F19FF3B6283C06F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = SDR/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID)";
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		92C377CAADD635704401A4B3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 235900C7F380FC98150B73E9 /* App.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		AA3020BF83CDBF02A48672B2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.example.SDRTests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SDR.app/SDR";
+			};
+			name = Debug;
+		};
+		CA75C9309B67DA499ADA1C92 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.example.SDRUITests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = SDR;
+			};
+			name = Debug;
+		};
+		D8B520A13870F1A864299FD8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = SDR/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID)";
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		710512A98147DAF38EB329A6 /* Build configuration list for PBXNativeTarget "SDRUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CA75C9309B67DA499ADA1C92 /* Debug */,
+				138FC114F2DC450B3A7BC35C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		8E768153F1E7388080C602ED /* Build configuration list for PBXProject "SDR" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				316B896197C2AA73A45AEF32 /* Debug */,
+				92C377CAADD635704401A4B3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		AF9CFEE583A6637DFB8305D3 /* Build configuration list for PBXNativeTarget "SDR" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7E68E58B3F19FF3B6283C06F /* Debug */,
+				D8B520A13870F1A864299FD8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C957B0E0FB094CD1A8A54D67 /* Build configuration list for PBXNativeTarget "SDRTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA3020BF83CDBF02A48672B2 /* Debug */,
+				5C2F50CC6C107DBC7761716C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 88CEB0402DCFB9858C32639B /* Project object */;
+}

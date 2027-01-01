@@ -1,0 +1,12 @@
+{
+ "total_repeaters": 3,
+ "last_repeater_sync": "2027-01-01T02:30:38.606737",
+ "repeaters_by_state": {
+  "Kansas": 3
+ },
+ "total_recordings": 2902848,
+ "pending_freq_label": 4,
+ "pending_ai_tags": 8,
+ "pending_transcripts": 817,
+ "sdr_last_seen_seconds": 2
+}

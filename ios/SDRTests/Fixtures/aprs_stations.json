@@ -1,0 +1,71 @@
+{
+ "stations": [
+  {
+   "callsign": "Q0AAD-D",
+   "path": "TCPIP*,qAC,Q0AAD-DS",
+   "latitude": 38.5,
+   "longitude": -98.5,
+   "speed_kt": null,
+   "course": null,
+   "altitude_ft": 0,
+   "comment": "Sample text",
+   "packet": "Sample text",
+   "is_weather": false,
+   "weather": null,
+   "last_heard": "2027-01-01T05:29:23.928847",
+   "frequency_hz": null,
+   "source": "aprs-is"
+  },
+  {
+   "callsign": "Q0AAE-9",
+   "path": "WIDE1-1,WIDE2-1,qAR,Q0AAG-3",
+   "latitude": 38.5,
+   "longitude": -98.5,
+   "speed_kt": null,
+   "course": null,
+   "altitude_ft": null,
+   "comment": "Sample text",
+   "packet": "Sample text",
+   "is_weather": true,
+   "weather": {
+    "wind_dir_deg": 0,
+    "wind_speed_mph": 0,
+    "wind_gust_mph": 0,
+    "temp_f": 30,
+    "rain_1h_in": null,
+    "rain_24h_in": null,
+    "humidity_pct": null,
+    "pressure_mbar": null
+   },
+   "last_heard": "2027-01-01T05:27:20.762605",
+   "frequency_hz": null,
+   "source": "aprs-is"
+  },
+  {
+   "callsign": "Q0AAH",
+   "path": "TCPIP*,qAC,T2SYDNEY",
+   "latitude": 38.5,
+   "longitude": -98.5,
+   "speed_kt": null,
+   "course": null,
+   "altitude_ft": null,
+   "comment": "Sample text",
+   "packet": "Sample text",
+   "is_weather": true,
+   "weather": {
+    "wind_dir_deg": 359,
+    "wind_speed_mph": 0,
+    "wind_gust_mph": 0,
+    "temp_f": 32,
+    "rain_1h_in": 0.0,
+    "rain_24h_in": 0.0,
+    "humidity_pct": 94,
+    "pressure_mbar": 1022.4
+   },
+   "last_heard": "2027-01-01T05:29:18.072646",
+   "frequency_hz": null,
+   "source": "aprs-is"
+  }
+ ],
+ "hours": 24
+}

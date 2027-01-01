@@ -1,0 +1,77 @@
+{
+ "query": "repeater",
+ "total": 40,
+ "page": 1,
+ "limit": 50,
+ "items": [
+  {
+   "id": 4136478,
+   "filename": "442427422_1793984233.wav",
+   "mode": "voice",
+   "frequency_hz": 442427422.0,
+   "frequency_label": "Q0ABE Rptr \u2014 Sampletown \u2014 Kansas",
+   "frequency_group": "ham",
+   "frequency_group_label": "Ham",
+   "timestamp": "2026-11-06T16:57:13",
+   "headline": "Sample text",
+   "rank": 0.06079271,
+   "callsign_tags": [],
+   "ai_tags": [
+    "Q0ABE",
+    "echolink",
+    "irlp"
+   ],
+   "tags": [
+    "Q0ABE",
+    "echolink",
+    "irlp"
+   ]
+  },
+  {
+   "id": 4132016,
+   "filename": "442426982_1793969839.wav",
+   "mode": "voice",
+   "frequency_hz": 442426982.0,
+   "frequency_label": "Q0ABE Rptr \u2014 Sampletown \u2014 Kansas",
+   "frequency_group": "ham",
+   "frequency_group_label": "Ham",
+   "timestamp": "2026-11-06T12:57:19",
+   "headline": "Sample text",
+   "rank": 0.06079271,
+   "callsign_tags": [],
+   "ai_tags": [
+    "Q0ABE",
+    "echolink",
+    "irlp"
+   ],
+   "tags": [
+    "Q0ABE",
+    "echolink",
+    "irlp"
+   ]
+  },
+  {
+   "id": 4071191,
+   "filename": "146610000_1793743062.wav",
+   "mode": "voice",
+   "frequency_hz": 146610000.0,
+   "frequency_label": "Q0ACA Rptr \u2014 Middletown \u2014 Kansas",
+   "frequency_group": "ham",
+   "frequency_group_label": "Ham",
+   "timestamp": "2026-11-03T21:57:42",
+   "headline": "Sample text",
+   "rank": 0.06079271,
+   "callsign_tags": [],
+   "ai_tags": [
+    "Q0ACA",
+    "echolink",
+    "irlp"
+   ],
+   "tags": [
+    "Q0ACA",
+    "echolink",
+    "irlp"
+   ]
+  }
+ ]
+}

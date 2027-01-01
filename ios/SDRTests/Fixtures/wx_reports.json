@@ -1,0 +1,23 @@
+{
+ "date": "2027-01-01",
+ "reports": [
+  {
+   "type": "tornado",
+   "time": "2015",
+   "magnitude": "UNK",
+   "location": "Sampletown",
+   "county": "Sampletown",
+   "state": "KS",
+   "lat": 38.5,
+   "lon": -98.5,
+   "comments": "Sample text"
+  }
+ ],
+ "by_type": {
+  "tornado": 1,
+  "hail": 0,
+  "wind": 0
+ },
+ "count": 1,
+ "fetched_at": "2027-01-01T05:29:36.751887Z"
+}

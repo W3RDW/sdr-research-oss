@@ -1,0 +1,17 @@
+{
+ "radios": [
+  {
+   "source": "rtl-hf",
+   "kind": "recording",
+   "last_seen_seconds": 12,
+   "last_seen_at": "2027-01-01T05:00:00"
+  },
+  {
+   "source": "spots-ft8",
+   "kind": "spot",
+   "last_seen_seconds": null,
+   "last_seen_at": null
+  }
+ ],
+ "now": "2027-01-01T05:00:12"
+}

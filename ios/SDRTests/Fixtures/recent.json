@@ -1,0 +1,240 @@
+{
+ "date": "2027-01-01",
+ "as_of": "2027-01-01T05:31:26.815461+00:00",
+ "total": 13,
+ "by_mode": {
+  "cw": 13
+ },
+ "by_source": {
+  "rtl-70cm": {
+   "voice": 0,
+   "cw": 1,
+   "weather": 0
+  },
+  "rtl-hf": {
+   "voice": 0,
+   "cw": 12,
+   "weather": 0
+  }
+ },
+ "weather": 0,
+ "pending": 6,
+ "feeds": {
+  "voice": [
+   {
+    "id": 5199566,
+    "filename": "162475000_1798728264.wav",
+    "has_audio": true,
+    "mode": "voice",
+    "frequency_hz": 162475000.0,
+    "frequency_label": "NOAA WX-4",
+    "frequency_group": "emergency",
+    "frequency_group_label": "Emergency / Safety",
+    "timestamp": "2026-12-31T14:44:24",
+    "duration_seconds": 7.488625,
+    "has_transcript": true,
+    "transcript_status": "yes",
+    "transcript_reason": null,
+    "signal_db": -11.9,
+    "source_sdr": "rtl-hf",
+    "callsign_tags": [],
+    "ai_tags": [
+     "weather_radio"
+    ],
+    "tags": [
+     "weather_radio"
+    ],
+    "transcript_preview": "Sample text"
+   },
+   {
+    "id": 5199293,
+    "filename": "162475000_1798727424.wav",
+    "has_audio": true,
+    "mode": "voice",
+    "frequency_hz": 162475000.0,
+    "frequency_label": "NOAA WX-4",
+    "frequency_group": "emergency",
+    "frequency_group_label": "Emergency / Safety",
+    "timestamp": "2026-12-31T14:30:24",
+    "duration_seconds": 7.6185,
+    "has_transcript": true,
+    "transcript_status": "yes",
+    "transcript_reason": null,
+    "signal_db": -10.8,
+    "source_sdr": "rtl-hf",
+    "callsign_tags": [],
+    "ai_tags": [
+     "weather_radio"
+    ],
+    "tags": [
+     "weather_radio"
+    ],
+    "transcript_preview": "Sample text"
+   },
+   {
+    "id": 5198816,
+    "filename": "162475000_1798726023.wav",
+    "has_audio": true,
+    "mode": "voice",
+    "frequency_hz": 162475000.0,
+    "frequency_label": "NOAA WX-4",
+    "frequency_group": "emergency",
+    "frequency_group_label": "Emergency / Safety",
+    "timestamp": "2026-12-31T14:07:03",
+    "duration_seconds": 7.661145833333333,
+    "has_transcript": true,
+    "transcript_status": "yes",
+    "transcript_reason": null,
+    "signal_db": -10.4,
+    "source_sdr": "rtl-hf",
+    "callsign_tags": [],
+    "ai_tags": [
+     "weather_radio"
+    ],
+    "tags": [
+     "weather_radio"
+    ],
+    "transcript_preview": "Sample text"
+   }
+  ],
+  "cw": [
+   {
+    "id": 5216983,
+    "filename": "cw_432063945_1798781407.wav",
+    "has_audio": true,
+    "mode": "cw",
+    "frequency_hz": 432063945.0,
+    "frequency_label": "432.063945 MHz",
+    "frequency_group": "ham",
+    "frequency_group_label": "Ham",
+    "timestamp": "2027-01-01T05:30:07",
+    "duration_seconds": 9.95325,
+    "has_transcript": false,
+    "transcript_status": "pending",
+    "transcript_reason": null,
+    "signal_db": -53.7,
+    "source_sdr": "rtl-70cm",
+    "callsign_tags": [],
+    "ai_tags": [],
+    "tags": []
+   },
+   {
+    "id": 5216984,
+    "filename": "cw_28004590_1798781365.wav",
+    "has_audio": true,
+    "mode": "cw",
+    "frequency_hz": 28004590.0,
+    "frequency_label": "28.00459 MHz",
+    "frequency_group": "ham",
+    "frequency_group_label": "Ham",
+    "timestamp": "2027-01-01T05:29:25",
+    "duration_seconds": 3.888,
+    "has_transcript": false,
+    "transcript_status": "pending",
+    "transcript_reason": null,
+    "signal_db": -64.0,
+    "source_sdr": "rtl-hf",
+    "callsign_tags": [],
+    "ai_tags": [],
+    "tags": []
+   },
+   {
+    "id": 5216988,
+    "filename": "cw_28065527_1798781360.wav",
+    "has_audio": true,
+    "mode": "cw",
+    "frequency_hz": 28065527.0,
+    "frequency_label": "28.065527 MHz",
+    "frequency_group": "ham",
+    "frequency_group_label": "Ham",
+    "timestamp": "2027-01-01T05:29:20",
+    "duration_seconds": 27.653125,
+    "has_transcript": false,
+    "transcript_status": "pending",
+    "transcript_reason": null,
+    "signal_db": -57.1,
+    "source_sdr": "rtl-hf",
+    "callsign_tags": [],
+    "ai_tags": [],
+    "tags": []
+   }
+  ],
+  "text": [
+   {
+    "id": 5199566,
+    "filename": "162475000_1798728264.wav",
+    "has_audio": true,
+    "mode": "voice",
+    "frequency_hz": 162475000.0,
+    "frequency_label": "NOAA WX-4",
+    "frequency_group": "emergency",
+    "frequency_group_label": "Emergency / Safety",
+    "timestamp": "2026-12-31T14:44:24",
+    "duration_seconds": 7.488625,
+    "has_transcript": true,
+    "transcript_status": "yes",
+    "transcript_reason": null,
+    "signal_db": -11.9,
+    "source_sdr": "rtl-hf",
+    "callsign_tags": [],
+    "ai_tags": [
+     "weather_radio"
+    ],
+    "tags": [
+     "weather_radio"
+    ],
+    "transcript_preview": "Sample text"
+   },
+   {
+    "id": 5199293,
+    "filename": "162475000_1798727424.wav",
+    "has_audio": true,
+    "mode": "voice",
+    "frequency_hz": 162475000.0,
+    "frequency_label": "NOAA WX-4",
+    "frequency_group": "emergency",
+    "frequency_group_label": "Emergency / Safety",
+    "timestamp": "2026-12-31T14:30:24",
+    "duration_seconds": 7.6185,
+    "has_transcript": true,
+    "transcript_status": "yes",
+    "transcript_reason": null,
+    "signal_db": -10.8,
+    "source_sdr": "rtl-hf",
+    "callsign_tags": [],
+    "ai_tags": [
+     "weather_radio"
+    ],
+    "tags": [
+     "weather_radio"
+    ],
+    "transcript_preview": "Sample text"
+   },
+   {
+    "id": 5198816,
+    "filename": "162475000_1798726023.wav",
+    "has_audio": true,
+    "mode": "voice",
+    "frequency_hz": 162475000.0,
+    "frequency_label": "NOAA WX-4",
+    "frequency_group": "emergency",
+    "frequency_group_label": "Emergency / Safety",
+    "timestamp": "2026-12-31T14:07:03",
+    "duration_seconds": 7.661145833333333,
+    "has_transcript": true,
+    "transcript_status": "yes",
+    "transcript_reason": null,
+    "signal_db": -10.4,
+    "source_sdr": "rtl-hf",
+    "callsign_tags": [],
+    "ai_tags": [
+     "weather_radio"
+    ],
+    "tags": [
+     "weather_radio"
+    ],
+    "transcript_preview": "Sample text"
+   }
+  ]
+ }
+}
