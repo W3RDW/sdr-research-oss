@@ -10,6 +10,8 @@ import {
   toggleAlertRule,
   AlertHistoryEntry,
 } from "../api/client";
+import { ModeBadge } from "../components/ModeBadge";
+import { isKnownMode } from "../utils/modes";
 import { formatDateTime, TZ } from "../utils/time";
 
 // ── Constants ────────────────────────────────────────────────────────
@@ -19,20 +21,6 @@ const EMERGENCY_KEYWORDS = [
   "accident", "hazmat", "missing_person", "severe_weather", "pan-pan",
   "distress", "911",
 ];
-
-const MODE_COLORS: Record<string, string> = {
-  voice: "bg-blue-900 text-blue-200",
-  cw: "bg-yellow-900 text-yellow-200",
-  aprs: "bg-green-900 text-green-200",
-  hfdl: "bg-cyan-900 text-cyan-200",
-  acars: "bg-cyan-900 text-cyan-200",
-  vdl2: "bg-cyan-900 text-cyan-200",
-  pager: "bg-red-900 text-red-200",
-  eas: "bg-red-900 text-red-200",
-  sstv: "bg-purple-900 text-purple-200",
-  ft8: "bg-orange-900 text-orange-200",
-  wspr: "bg-amber-900 text-amber-200",
-};
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -83,7 +71,7 @@ function modeFromFilename(filename: string | null): string | null {
   if (!filename) return null;
   const base = filename.split("/").pop() ?? filename;
   const first = base.split("_")[0]?.toLowerCase();
-  if (first && MODE_COLORS[first]) return first;
+  if (first && isKnownMode(first)) return first;
   if (base.includes("aprs")) return "aprs";
   if (base.includes("cw")) return "cw";
   return null;
@@ -130,15 +118,6 @@ function SummaryCard({ label, value, sub, accent }: {
       <span className={`text-2xl font-bold tabular-nums ${accent ?? "text-white"}`}>{value}</span>
       {sub && <span className="text-xs text-gray-500 mt-1 truncate">{sub}</span>}
     </div>
-  );
-}
-
-function ModeBadge({ mode }: { mode: string }) {
-  const cls = MODE_COLORS[mode] ?? "bg-gray-700 text-gray-300";
-  return (
-    <span className={`inline-flex px-1.5 py-0.5 text-[10px] font-semibold rounded uppercase tracking-wide ${cls}`}>
-      {mode}
-    </span>
   );
 }
 

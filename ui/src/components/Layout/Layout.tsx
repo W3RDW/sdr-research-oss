@@ -83,16 +83,16 @@ function NavDropdown({
       }}
     >
       <button
-        className={`px-3 py-2 rounded-md text-sm font-medium transition-colors inline-flex items-center gap-1 ${
+        className={`px-1.5 xl:px-2.5 py-2 rounded-md text-[13px] font-medium whitespace-nowrap transition-colors inline-flex items-center gap-1 ${
           anyActive
-            ? "bg-gray-700 text-white"
-            : "text-gray-300 hover:bg-gray-700 hover:text-white"
+            ? "bg-scope-rule text-scope-ink"
+            : "text-scope-dim hover:bg-scope-rule hover:text-scope-ink"
         }`}
         onClick={() => setOpen((o) => !o)}
       >
         {item.label}
         <svg
-          className={`w-3 h-3 opacity-50 transition-transform ${open ? "rotate-180" : ""}`}
+          className={`hidden xl:block w-3 h-3 opacity-50 transition-transform ${open ? "rotate-180" : ""}`}
           fill="none"
           stroke="currentColor"
           viewBox="0 0 24 24"
@@ -106,7 +106,7 @@ function NavDropdown({
         </svg>
       </button>
       {open && (
-        <div className="absolute top-full left-0 mt-1 bg-gray-800 border border-gray-600 rounded-md shadow-xl py-1 min-w-[150px] z-50">
+        <div className="absolute top-full left-0 mt-1 bg-scope border border-scope-rule rounded-md shadow-xl py-1 min-w-[150px] z-50">
           {item.children!.map((child) => (
             <Link
               key={child.path}
@@ -114,8 +114,8 @@ function NavDropdown({
               onClick={() => setOpen(false)}
               className={`block px-4 py-2 text-sm transition-colors whitespace-nowrap ${
                 isActive(child.path)
-                  ? "bg-gray-700 text-white"
-                  : "text-gray-300 hover:bg-gray-700 hover:text-white"
+                  ? "bg-scope-rule text-scope-ink"
+                  : "text-scope-dim hover:bg-scope-rule hover:text-scope-ink"
               }`}
             >
               {child.label}
@@ -146,18 +146,18 @@ function Layout() {
 
   return (
     <div className="min-h-screen flex flex-col min-w-0 overflow-x-hidden">
-      <header className="bg-gray-800 border-b border-gray-700">
+      <header className="bg-scope border-b border-scope-rule">
         <div className="max-w-7xl mx-auto px-3 sm:px-4 py-2 sm:py-3">
           <div className="flex items-center justify-between gap-4">
             <Link
               to="/"
-              className="text-xl font-bold text-green-400 shrink-0"
+              className="text-base font-semibold text-scope-ink shrink-0"
             >
               SDR Research
             </Link>
 
             {/* Desktop nav */}
-            <nav className="hidden md:flex gap-1 items-center flex-1 justify-center">
+            <nav className="hidden lg:flex gap-1 items-center flex-1 justify-center">
               {navItems.map((item) =>
                 item.children ? (
                   <NavDropdown
@@ -169,10 +169,10 @@ function Layout() {
                   <Link
                     key={item.path}
                     to={item.path}
-                    className={`px-3 py-2 rounded-md text-sm font-medium transition-colors ${
+                    className={`px-1.5 xl:px-2.5 py-2 rounded-md text-[13px] font-medium whitespace-nowrap transition-colors ${
                       isActive(item.path)
-                        ? "bg-gray-700 text-white"
-                        : "text-gray-300 hover:bg-gray-700 hover:text-white"
+                        ? "bg-scope-rule text-scope-ink"
+                        : "text-scope-dim hover:bg-scope-rule hover:text-scope-ink"
                     }`}
                   >
                     {item.label}
@@ -181,17 +181,17 @@ function Layout() {
               )}
             </nav>
 
-            <div className="hidden md:flex items-center gap-1 shrink-0">
+            <div className="hidden lg:flex items-center gap-1 shrink-0">
               {/* Search / Command Palette */}
               <button
-                className="inline-flex items-center gap-1.5 h-7 px-2 rounded border border-gray-600 text-gray-400 hover:text-white hover:border-gray-400 transition-colors text-xs"
+                className="inline-flex items-center gap-1.5 h-7 px-2 rounded border border-scope-rule text-scope-dim hover:text-scope-ink hover:border-scope-dim transition-colors text-xs"
                 onClick={() => document.dispatchEvent(new CustomEvent("open-command-palette"))}
                 title="Search (⌘K)"
               >
                 <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                 </svg>
-                <kbd className="text-[10px] text-gray-500 font-mono">⌘K</kbd>
+                <kbd className="text-[10px] text-scope-dim font-mono">⌘K</kbd>
               </button>
 
               {/* Admin gear */}
@@ -199,8 +199,8 @@ function Layout() {
                 to="/admin"
                 className={`inline-flex items-center justify-center w-7 h-7 rounded border transition-colors ${
                   isActive("/admin")
-                    ? "border-green-500 text-green-400"
-                    : "border-gray-600 text-gray-400 hover:text-white hover:border-gray-400"
+                    ? "border-scope-dim text-scope-ink"
+                    : "border-scope-rule text-scope-dim hover:text-scope-ink hover:border-scope-dim"
                 }`}
                 title="Admin"
               >
@@ -228,8 +228,8 @@ function Layout() {
               <button
                 className={`inline-flex items-center justify-center w-7 h-7 rounded border transition-colors shrink-0 ${
                   notificationsEnabled
-                    ? "border-green-500 text-green-400 hover:text-green-300 hover:border-green-400"
-                    : "border-gray-600 text-gray-400 hover:text-white hover:border-gray-400"
+                    ? "border-scope-good text-scope-good hover:border-scope-ink"
+                    : "border-scope-rule text-scope-dim hover:text-scope-ink hover:border-scope-dim"
                 }`}
                 onClick={toggleNotifications}
                 aria-label={
@@ -283,7 +283,7 @@ function Layout() {
 
               {/* Theme toggle */}
               <button
-                className="inline-flex items-center justify-center w-7 h-7 rounded border border-gray-600 text-gray-400 hover:text-white hover:border-gray-400 transition-colors shrink-0"
+                className="inline-flex items-center justify-center w-7 h-7 rounded border border-scope-rule text-scope-dim hover:text-scope-ink hover:border-scope-dim transition-colors shrink-0"
                 onClick={toggleTheme}
                 aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
                 title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
@@ -321,7 +321,7 @@ function Layout() {
 
               {/* Keyboard shortcuts help */}
               <button
-                className="inline-flex items-center justify-center w-7 h-7 rounded border border-gray-600 text-gray-400 hover:text-white hover:border-gray-400 transition-colors text-sm font-mono shrink-0"
+                className="inline-flex items-center justify-center w-7 h-7 rounded border border-scope-rule text-scope-dim hover:text-scope-ink hover:border-scope-dim transition-colors text-sm font-mono shrink-0"
                 onClick={() =>
                   document.dispatchEvent(
                     new CustomEvent("toggle-shortcuts-help"),
@@ -335,12 +335,12 @@ function Layout() {
             </div>
 
             {/* Mobile: icons + hamburger */}
-            <div className="md:hidden flex items-center gap-1">
+            <div className="lg:hidden flex items-center gap-1">
               <button
                 className={`p-2 rounded ${
                   notificationsEnabled
-                    ? "text-green-400 hover:text-green-300"
-                    : "text-gray-300 hover:text-white"
+                    ? "text-scope-good"
+                    : "text-scope-dim hover:text-scope-ink"
                 }`}
                 onClick={toggleNotifications}
                 aria-label={
@@ -385,7 +385,7 @@ function Layout() {
                 )}
               </button>
               <button
-                className="text-gray-300 hover:text-white p-2 rounded"
+                className="text-scope-dim hover:text-scope-ink p-2 rounded"
                 onClick={toggleTheme}
                 aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
               >
@@ -420,7 +420,7 @@ function Layout() {
                 )}
               </button>
               <button
-                className="text-gray-300 hover:text-white p-2 rounded"
+                className="text-scope-dim hover:text-scope-ink p-2 rounded"
                 onClick={() => setMenuOpen((o) => !o)}
                 aria-label="Toggle menu"
               >
@@ -452,15 +452,15 @@ function Layout() {
 
           {/* Mobile menu */}
           {menuOpen && (
-            <nav className="md:hidden mt-3 pb-2 space-y-1">
+            <nav className="lg:hidden mt-3 pb-2 space-y-1">
               {navItems.map((item) =>
                 item.children ? (
                   <div key={item.label}>
                     <button
                       className={`w-full flex items-center justify-between px-3 py-2 rounded-md text-sm font-medium transition-colors ${
                         item.children.some((c) => isActive(c.path))
-                          ? "bg-gray-700 text-white"
-                          : "text-gray-300 hover:bg-gray-700 hover:text-white"
+                          ? "bg-scope-rule text-scope-ink"
+                          : "text-scope-dim hover:bg-scope-rule hover:text-scope-ink"
                       }`}
                       onClick={() =>
                         setMobileExpanded(
@@ -492,8 +492,8 @@ function Layout() {
                             onClick={() => setMenuOpen(false)}
                             className={`block px-3 py-2 rounded-md text-sm font-medium transition-colors ${
                               isActive(child.path)
-                                ? "bg-gray-700 text-white"
-                                : "text-gray-300 hover:bg-gray-700 hover:text-white"
+                                ? "bg-scope-rule text-scope-ink"
+                                : "text-scope-dim hover:bg-scope-rule hover:text-scope-ink"
                             }`}
                           >
                             {child.label}
@@ -509,8 +509,8 @@ function Layout() {
                     onClick={() => setMenuOpen(false)}
                     className={`block px-3 py-2 rounded-md text-sm font-medium transition-colors ${
                       isActive(item.path)
-                        ? "bg-gray-700 text-white"
-                        : "text-gray-300 hover:bg-gray-700 hover:text-white"
+                        ? "bg-scope-rule text-scope-ink"
+                        : "text-scope-dim hover:bg-scope-rule hover:text-scope-ink"
                     }`}
                   >
                     {item.label}
@@ -522,8 +522,8 @@ function Layout() {
                 onClick={() => setMenuOpen(false)}
                 className={`block px-3 py-2 rounded-md text-sm font-medium transition-colors ${
                   isActive("/admin")
-                    ? "bg-gray-700 text-white"
-                    : "text-gray-300 hover:bg-gray-700 hover:text-white"
+                    ? "bg-scope-rule text-scope-ink"
+                    : "text-scope-dim hover:bg-scope-rule hover:text-scope-ink"
                 }`}
               >
                 Admin
@@ -532,7 +532,8 @@ function Layout() {
           )}
         </div>
       </header>
-      <main className="flex-1 max-w-7xl mx-auto w-full min-w-0 px-3 sm:px-4 py-3 sm:py-6">
+      {/* The dashboard runs edge to edge and sets its own gutters. */}
+      <main className={location.pathname === "/" ? "flex-1 w-full min-w-0 bg-surface" : "flex-1 max-w-7xl mx-auto w-full min-w-0 px-3 sm:px-4 py-3 sm:py-6"}>
         <Outlet />
       </main>
       <ShortcutsHelp />

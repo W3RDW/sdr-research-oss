@@ -2,7 +2,71 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Theme custom properties — major surfaces only.
+/* Latin subsets, bundled so the app works without internet access. */
+@font-face {
+  font-family: "Spline Sans";
+  src: url("./assets/fonts/SplineSans.woff2") format("woff2");
+  font-weight: 300 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Spline Sans Mono";
+  src: url("./assets/fonts/SplineSansMono.woff2") format("woff2");
+  font-weight: 300 700;
+  font-display: swap;
+}
+
+/* Color tokens, as RGB channels so Tailwind can apply opacity. Use these
+   (bg-surface, text-ink, bg-mode-voice) instead of numbered Tailwind colors.
+   The mode colors were checked for color-blind separation in both themes;
+   keep a visible label beside them. */
+:root {
+  --surface: 255 255 255;
+  --wash: 240 244 243;
+  --rule: 217 225 223;
+  --ink: 16 32 31;
+  --ink-dim: 86 103 101;
+  --link: 11 101 107;
+  --good: 0 112 26;
+  --warn: 138 83 0;
+  --mode-voice: 37 125 224;
+  --mode-aprs: 0 184 148;
+  --mode-cw: 244 114 48;
+  --mode-pager: 106 76 226;
+  --mode-datalink: 238 127 172;
+  --mode-sstv: 242 166 0;
+  --mode-eas: 236 70 71;
+
+  /* Same in both themes */
+  --scope: 13 42 46;
+  --scope-rule: 35 70 74;
+  --scope-ink: 237 245 244;
+  --scope-dim: 157 186 185;
+  --scope-good: 83 197 86;
+  --scope-warn: 251 179 21;
+  --scope-voice: 51 140 237;
+  --scope-aprs: 0 168 136;
+  --scope-cw: 231 102 36;
+}
+.dark {
+  --surface: 18 24 25;
+  --wash: 26 34 35;
+  --rule: 42 52 53;
+  --ink: 233 239 238;
+  --ink-dim: 152 168 166;
+  --link: 116 197 200;
+  --good: 83 197 86;
+  --warn: 251 179 21;
+  --mode-voice: 51 140 237;
+  --mode-aprs: 0 168 136;
+  --mode-cw: 231 102 36;
+  --mode-pager: 152 135 239;
+  --mode-datalink: 226 77 139;
+  --mode-sstv: 210 142 5;
+  --mode-eas: 220 60 61;
+}
+
+/* Older pages: theme properties for major surfaces only.
    Pages still use hardcoded Tailwind dark classes (bg-gray-900 etc.)
    which are overridden below in light mode via specificity. */
 
